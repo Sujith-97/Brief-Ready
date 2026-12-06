@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { AlertCircle, FolderPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { createProjectInputSchema } from "@/lib/validation";
 
 export function ProjectForm() {
+  const router = useRouter();
   const [name, setName] = React.useState("");
   const [clientName, setClientName] = React.useState("");
   const [summary, setSummary] = React.useState("");
@@ -41,7 +43,7 @@ export function ProjectForm() {
     if (!parsed.success) {
       setFeedback({
         type: "error",
-        message: parsed.error.issues[0]?.message ?? "Check required fields.",
+        message: parsed.error.issues[0]?.message ?? "Please check the required fields.",
       });
       return;
     }
@@ -55,6 +57,7 @@ export function ProjectForm() {
       });
       const payload = (await response.json()) as {
         ok: boolean;
+        data?: { project?: { id: string } };
         error?: {
           code?: string;
           message?: string;
@@ -65,23 +68,30 @@ export function ProjectForm() {
       if (!response.ok || !payload.ok) {
         const specificIssue = payload.error?.details?.issues?.[0]?.message;
         setFeedback({
-          type: response.status === 501 ? "info" : "error",
+          type: "error",
           message:
             specificIssue ??
             payload.error?.message ??
-            `Request returned HTTP ${response.status}.`,
+            "Unable to create project right now.",
         });
+        return;
+      }
+
+      const createdId = payload.data?.project?.id;
+      if (createdId) {
+        router.push(`/projects/${createdId}`);
+        router.refresh();
         return;
       }
 
       setFeedback({
         type: "info",
-        message: "Project created.",
+        message: "Project created successfully.",
       });
     } catch {
       setFeedback({
         type: "error",
-        message: "Unable to reach /api/projects.",
+        message: "Network error while creating the project. Please try again.",
       });
     } finally {
       setSubmitting(false);
@@ -89,13 +99,12 @@ export function ProjectForm() {
   };
 
   return (
-    <Card>
+    <Card className="max-w-3xl">
       <form onSubmit={(e) => void handleSubmit(e)}>
         <CardHeader>
-          <CardTitle>Create Project Workspace</CardTitle>
+          <CardTitle>Project Details</CardTitle>
           <CardDescription>
-            Validated client-side and server-side with Zod before calling{" "}
-            <code className="font-mono text-xs">/api/projects</code>.
+            Provide a project title and paste any discovery notes or client specifications.
           </CardDescription>
         </CardHeader>
 
@@ -107,7 +116,7 @@ export function ProjectForm() {
                 id="project-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., Acme Client Portal Round 2"
+                placeholder="e.g., Acme Client Portal"
                 required
               />
             </div>
@@ -140,17 +149,17 @@ export function ProjectForm() {
               value={rawInputText}
               onChange={(e) => setRawInputText(e.target.value)}
               placeholder="Paste discovery call transcripts, emails, or client requirements..."
-              className="min-h-36"
+              className="min-h-40"
             />
           </div>
 
           {feedback ? (
             <div
               role="status"
-              className={`flex items-start gap-2 rounded-md border p-3 text-xs ${
+              className={`flex items-start gap-2 rounded-lg border p-3 text-xs ${
                 feedback.type === "error"
                   ? "border-red-200 bg-red-50 text-red-800"
-                  : "border-blue-200 bg-blue-50 text-blue-800"
+                  : "border-indigo-200 bg-indigo-50 text-indigo-800"
               }`}
             >
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
@@ -162,7 +171,7 @@ export function ProjectForm() {
         <CardFooter className="border-t border-border pt-4 justify-end">
           <Button type="submit" disabled={submitting}>
             <FolderPlus className="h-4 w-4" />
-            <span>{submitting ? "Submitting..." : "Create Project"}</span>
+            <span>{submitting ? "Creating..." : "Create Project"}</span>
           </Button>
         </CardFooter>
       </form>

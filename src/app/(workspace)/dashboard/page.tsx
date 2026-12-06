@@ -1,107 +1,91 @@
 import Link from "next/link";
-import {
-  CheckSquare,
-  FolderKanban,
-  MessageCircleQuestion,
-  PlusCircle,
-  ShieldCheck,
-} from "lucide-react";
-import { EmptyState } from "@/components/layout/empty-state";
-import { PageHeader } from "@/components/layout/page-header";
+import { ArrowRight, PlusCircle } from "lucide-react";
+import { InsightsPanel } from "@/components/dashboard/insights-panel";
+import { MetricStrip } from "@/components/dashboard/metric-strip";
+import { ReadinessOverview } from "@/components/dashboard/readiness-overview";
+import { RecentProjectsSection } from "@/components/dashboard/recent-projects-section";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { loadDashboardData } from "@/lib/dashboard/load-dashboard-data";
 
-export default function DashboardPage() {
+export const dynamic = "force-dynamic";
+
+function getGreeting(name: string | null): string {
+  const hour = new Date().getHours();
+  const timePrefix =
+    hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+
+  return name ? `${timePrefix}, ${name}` : "Welcome to BriefReady";
+}
+
+export default async function DashboardPage() {
+  const data = await loadDashboardData();
+  const greeting = getGreeting(data.user?.name ?? null);
+
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Dashboard"
-        description="Overview of active projects, developer approvals, pending clarifications, and brief readiness."
-        actions={
-          <Button asChild>
+      {/* A. Personalized Welcome Section */}
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-foreground">
+            {greeting}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Here&apos;s an overview of your projects and their current readiness.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {!data.user ? (
+            <Button asChild variant="outline">
+              <Link href="/login">
+                <span>Sign In</span>
+              </Link>
+            </Button>
+          ) : null}
+          <Button asChild size="lg">
             <Link href="/projects/new">
               <PlusCircle className="h-4 w-4" />
-              <span>New Project</span>
+              <span>Create New Project</span>
             </Link>
           </Button>
-        }
-      />
+        </div>
+      </section>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center justify-between">
-              <span>Projects</span>
-              <FolderKanban className="h-4 w-4 text-muted-foreground" />
-            </CardDescription>
-            <CardTitle className="text-2xl font-mono">0</CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Connected via Supabase PostgreSQL once persistence is enabled.
-          </CardContent>
-        </Card>
+      {data.authStatus === "unauthenticated" ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3 text-sm">
+          <p className="text-slate-700">
+            Sign in to load your saved projects, requirement reviews, and readiness metrics.
+          </p>
+          <Link
+            href="/login"
+            className="inline-flex items-center gap-1 font-medium text-indigo-700 hover:underline shrink-0"
+          >
+            <span>Sign in to workspace</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      ) : null}
 
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center justify-between">
-              <span>Pending Approvals</span>
-              <CheckSquare className="h-4 w-4 text-muted-foreground" />
-            </CardDescription>
-            <CardTitle className="text-2xl font-mono">0</CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            AI-confirmed requirements still require developer sign-off.
-          </CardContent>
-        </Card>
+      {/* B. Project Statistics */}
+      <MetricStrip stats={data.stats} />
 
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center justify-between">
-              <span>Pending Clarifications</span>
-              <MessageCircleQuestion className="h-4 w-4 text-muted-foreground" />
-            </CardDescription>
-            <CardTitle className="text-2xl font-mono">0</CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Open client questions and unreviewed stakeholder responses.
-          </CardContent>
-        </Card>
+      {/* C, D, F. Main Split Grid: Readiness + Recent Projects | AI Insights */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">
+        <div className="space-y-6 xl:col-span-8 min-w-0">
+          <ReadinessOverview
+            stats={data.stats}
+            projects={data.recentProjects}
+          />
+          <RecentProjectsSection projects={data.recentProjects} />
+        </div>
 
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center justify-between">
-              <span>Brief-Ready Projects</span>
-              <ShieldCheck className="h-4 w-4 text-muted-foreground" />
-            </CardDescription>
-            <CardTitle className="text-2xl font-mono">0</CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Scored against explainable readiness gates.
-          </CardContent>
-        </Card>
+        <div className="xl:col-span-4 min-w-0">
+          <InsightsPanel
+            insights={data.insights}
+            hasProjects={data.stats.totalProjects > 0}
+          />
+        </div>
       </div>
-
-      <EmptyState
-        icon={FolderKanban}
-        title="No projects stored yet"
-        description="Your BriefReady workspace is initialized. Create a project to test validation contracts or connect Supabase Cloud credentials in .env.local to persist live projects."
-        action={
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <Button asChild>
-              <Link href="/projects/new">Create Project</Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link href="/settings">Check Environment Setup</Link>
-            </Button>
-          </div>
-        }
-      />
     </div>
   );
 }

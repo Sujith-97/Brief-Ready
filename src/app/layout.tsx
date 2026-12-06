@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "BriefReady — Requirements Analysis & Readiness Workspace",
+  title: "BriefReady — AI Requirements Analysis & Readiness",
   description:
-    "AI-assisted requirements extraction, clarification tracking, brief authoring, and readiness assessment.",
+    "AI-assisted requirements analysis, clarification management, structured briefs, and project readiness assessment.",
 };
 
 export default function RootLayout({

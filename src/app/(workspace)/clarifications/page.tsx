@@ -9,13 +9,13 @@ export default function ClarificationsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Clarifications"
-        description="Track client clarification questions and review incoming stakeholder responses before applying requirement updates."
+        description="Track client clarification questions and review stakeholder responses across your projects."
       />
 
       <EmptyState
         icon={MessageCircleQuestion}
         title="No clarification threads yet"
-        description="Clarification questions linked to unclear requirements and missing decisions across your projects will appear here. All client answers enter pending_review for developer approval."
+        description="Questions linked to unclear requirements and missing decisions across your projects will appear here for review."
         action={
           <Button asChild variant="outline">
             <Link href="/projects">Browse Projects</Link>
