@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "eval:ai": "node scripts/run-ai-eval.mjs",
     "verify": "npm run typecheck && npm run lint && npm run test"
   },
   "dependencies": {
