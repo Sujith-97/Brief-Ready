@@ -35,6 +35,12 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 }
 ```
 
+### Request ID Metadata (`meta.requestId`)
+
+- Incoming `x-request-id` headers are validated as UUIDs; when missing or invalid, the server generates a fresh UUID and returns it in `meta.requestId`.
+- `GET /api/health` and the shared validation/error helpers in `src/lib/api/handler.ts` already enforce this behavior.
+- **Migration note:** Existing starter routes (`/api/projects`, `/api/analysis`, `/api/requirements`, `/api/clarifications`, `/api/brief`, `/api/tasks`, `/api/readiness`) currently call `handleRouteError(error)` without passing `request`; they will be updated to forward incoming `x-request-id` values during their respective migration milestones.
+
 ### Standard Error Codes
 
 - `VALIDATION_ERROR` (`400`) — Invalid JSON body, missing query parameter, or Zod schema failure.
