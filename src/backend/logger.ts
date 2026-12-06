@@ -46,6 +46,27 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: strin
       /\b(x[-_]?api[-_]?key|x[-_]?auth[-_]?token|proxy[-_]?authorization|authorization|set[-_]?cookie|cookie|password|passwd|client[-_]?secret|service[-_]?role[-_]?key|private[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|secret|token|apikey|api[-_]?key)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;&"']+)/gi,
     replacement: "$1=[REDACTED]",
   },
+  {
+    pattern: /\bFailing row contains\s*\([^\n]*/gi,
+    replacement: "Failing row contains ([REDACTED])",
+  },
+  {
+    pattern:
+      /\bKey\s*\(([^)\n]+)\)\s*=\s*\([^\n]*?\)(?=\s+(?:already exists|is not present)\b|\s*$)/gi,
+    replacement: "Key ($1)=([REDACTED])",
+  },
+  {
+    pattern: /\bKey\s*\(([^)\n]+)\)\s*=\s*\([^\n]*/gi,
+    replacement: "Key ($1)=([REDACTED])",
+  },
+  {
+    pattern: /\b(invalid input syntax for type\s+[a-zA-Z0-9_[\]\s]+:\s*)"[^"\n]*"/gi,
+    replacement: '$1"[REDACTED]"',
+  },
+  {
+    pattern: /\b(invalid input value for enum\s+[a-zA-Z0-9_.\s]+:\s*)"[^"\n]*"/gi,
+    replacement: '$1"[REDACTED]"',
+  },
 ];
 
 const SERVER_SECRET_ENV_NAMES = [

@@ -32,3 +32,8 @@ export const apiResponseMetaSchema = z.object({
   requestId: z.string().optional(),
   timestamp: z.string(),
 });
+
+export const paginationQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(10000).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});

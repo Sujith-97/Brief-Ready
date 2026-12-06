@@ -1,4 +1,9 @@
 import { z } from "zod";
+import type {
+  AiAnalysisStructuredOutput,
+  AiExtractedRequirement,
+  GroundedAnalysisResult,
+} from "@/types";
 import {
   importanceFactorScoresSchema,
   nonEmptyStringSchema,
@@ -97,5 +102,205 @@ export const aiAnalysisStructuredOutputSchema = z.object({
     })
     .optional(),
 });
+
+const verificationIssueSchema = z.object({
+  relatedRequirementTempKey: z.string().trim().max(60).nullable(),
+  severity: z.enum(["low", "medium", "high"]),
+  summary: nonEmptyStringSchema.max(300),
+  detail: nonEmptyStringSchema.max(2000),
+});
+
+export const aiVerificationReportSchema = z.object({
+  verificationSummary: nonEmptyStringSchema.max(3000),
+  missedRequirements: z.array(
+    z.object({
+      title: nonEmptyStringSchema.max(200),
+      description: nonEmptyStringSchema.max(4000),
+      category: requirementCategorySchema,
+      suggestedClassification: requirementClassificationSchema,
+      evidenceExcerpt: nonEmptyStringSchema.max(2000),
+      reason: nonEmptyStringSchema.max(1000),
+    }),
+  ),
+  contradictions: z.array(verificationIssueSchema),
+  unsupportedAssumptions: z.array(verificationIssueSchema),
+  incorrectInterpretations: z.array(verificationIssueSchema),
+  missingEvidence: z.array(verificationIssueSchema),
+  importanceClassificationFlags: z.array(
+    z.object({
+      requirementTempKey: nonEmptyStringSchema.max(60),
+      issue: nonEmptyStringSchema.max(1000),
+      suggestedClassification: requirementClassificationSchema.optional(),
+      suggestedAdjustmentNote: nonEmptyStringSchema.max(1000),
+    }),
+  ),
+  modelMetadata: z
+    .object({
+      model: nonEmptyStringSchema,
+      promptVersion: nonEmptyStringSchema,
+    })
+    .optional(),
+});
+
+export function normalizeTextForGrounding(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[“”"‘’']/g, "'")
+    .trim();
+}
+
+export function isExcerptGroundedInSource(
+  excerpt: string,
+  sourceText: string,
+): boolean {
+  const normalizedExcerpt = normalizeTextForGrounding(excerpt);
+  const normalizedSource = normalizeTextForGrounding(sourceText);
+
+  if (normalizedExcerpt.length < 8 || normalizedSource.length === 0) {
+    return false;
+  }
+
+  return normalizedSource.includes(normalizedExcerpt);
+}
+
+/**
+ * Validates cross-entity tempKey integrity and verifies that AI-confirmed
+ * requirements have at least one excerpt grounded in `sourceText`.
+ * Unsupported "confirmed" items are downgraded to "unclear" rather than trusted.
+ */
+export function validateAndGroundAiAnalysis(
+  output: AiAnalysisStructuredOutput,
+  sourceText: string,
+): GroundedAnalysisResult {
+  const seenReqKeys = new Set<string>();
+  const dedupedConfirmed: AiExtractedRequirement[] = [];
+  const dedupedUnclear: AiExtractedRequirement[] = [];
+  const downgradedRequirementTempKeys: string[] = [];
+  const ungroundedEvidenceItems: Array<{
+    requirementTempKey: string;
+    excerpt: string;
+  }> = [];
+
+  for (const item of output.confirmedRequirements) {
+    if (seenReqKeys.has(item.tempKey)) {
+      continue;
+    }
+    seenReqKeys.add(item.tempKey);
+
+    let hasGroundedEvidence = false;
+    for (const ev of item.evidence) {
+      if (isExcerptGroundedInSource(ev.excerpt, sourceText)) {
+        hasGroundedEvidence = true;
+      } else {
+        ungroundedEvidenceItems.push({
+          requirementTempKey: item.tempKey,
+          excerpt: ev.excerpt,
+        });
+      }
+    }
+
+    if (hasGroundedEvidence) {
+      dedupedConfirmed.push(item);
+    } else {
+      downgradedRequirementTempKeys.push(item.tempKey);
+      const note =
+        "Downgraded from AI-confirmed to unclear: cited evidence excerpt could not be verified in source text.";
+      dedupedUnclear.push({
+        ...item,
+        classification: "unclear",
+        ambiguityNotes: item.ambiguityNotes
+          ? `${item.ambiguityNotes} (${note})`
+          : note,
+      });
+    }
+  }
+
+  for (const item of output.unclearRequirements) {
+    if (seenReqKeys.has(item.tempKey)) {
+      continue;
+    }
+    seenReqKeys.add(item.tempKey);
+
+    for (const ev of item.evidence) {
+      if (!isExcerptGroundedInSource(ev.excerpt, sourceText)) {
+        ungroundedEvidenceItems.push({
+          requirementTempKey: item.tempKey,
+          excerpt: ev.excerpt,
+        });
+      }
+    }
+
+    dedupedUnclear.push(item);
+  }
+
+  const seenGapKeys = new Set<string>();
+  let droppedInvalidLinksCount = 0;
+
+  const validatedMissingDecisions = output.missingDecisions
+    .filter((gap) => {
+      if (seenGapKeys.has(gap.tempKey)) {
+        return false;
+      }
+      seenGapKeys.add(gap.tempKey);
+      return true;
+    })
+    .map((gap) => {
+      const validReqKeys = gap.relatedRequirementTempKeys.filter((k) => {
+        const exists = seenReqKeys.has(k);
+        if (!exists) droppedInvalidLinksCount += 1;
+        return exists;
+      });
+      return {
+        ...gap,
+        relatedRequirementTempKeys: Array.from(new Set(validReqKeys)),
+      };
+    });
+
+  const seenClarKeys = new Set<string>();
+  const validatedClarifications = output.clarificationQuestions
+    .filter((q) => {
+      if (seenClarKeys.has(q.tempKey)) {
+        return false;
+      }
+      seenClarKeys.add(q.tempKey);
+      return true;
+    })
+    .map((q) => {
+      let targetMissingDecisionTempKey = q.targetMissingDecisionTempKey;
+      if (
+        targetMissingDecisionTempKey &&
+        !seenGapKeys.has(targetMissingDecisionTempKey)
+      ) {
+        droppedInvalidLinksCount += 1;
+        targetMissingDecisionTempKey = null;
+      }
+
+      let targetRequirementTempKey = q.targetRequirementTempKey;
+      if (targetRequirementTempKey && !seenReqKeys.has(targetRequirementTempKey)) {
+        droppedInvalidLinksCount += 1;
+        targetRequirementTempKey = null;
+      }
+
+      return {
+        ...q,
+        targetMissingDecisionTempKey,
+        targetRequirementTempKey,
+      };
+    });
+
+  return {
+    analysis: {
+      ...output,
+      confirmedRequirements: dedupedConfirmed,
+      unclearRequirements: dedupedUnclear,
+      missingDecisions: validatedMissingDecisions,
+      clarificationQuestions: validatedClarifications,
+    },
+    downgradedRequirementTempKeys,
+    droppedInvalidLinksCount,
+    ungroundedEvidenceItems,
+  };
+}
 
 export type RunAnalysisRequest = z.infer<typeof runAnalysisRequestSchema>;

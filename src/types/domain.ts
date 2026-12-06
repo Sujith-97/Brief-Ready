@@ -53,6 +53,7 @@ export interface ImportanceFactorScores {
 export interface ImportanceAssessment {
   factors: ImportanceFactorScores;
   weightedScore: number;
+  importancePercentage: number;
   priorityBand: ImportanceBand;
   rationale: string | null;
 }
@@ -90,8 +91,22 @@ export interface MissingInformation {
   status: MissingInfoStatus;
   relatedRequirementIds: string[];
   clarificationQuestionId: string | null;
+  resolutionNote?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AnalysisRunRecord {
+  id: string;
+  projectId: string;
+  sourceType: SourceType;
+  sourceLabel: string;
+  sourceText: string;
+  analysisSummary: string;
+  verificationReport: Record<string, unknown>;
+  groundingReport: Record<string, unknown>;
+  createdRequirementIds: string[];
+  createdAt: string;
 }
 
 export interface ClarificationResponse {

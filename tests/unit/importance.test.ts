@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildImportanceAssessment,
+  calculateImportancePercentage,
   calculateImportanceScore,
   getImportanceBand,
   IMPORTANCE_WEIGHTS,
@@ -95,7 +96,19 @@ describe("importance scoring formula", () => {
     );
 
     expect(assessment.weightedScore).toBe(8.3);
+    expect(assessment.importancePercentage).toBe(83);
     expect(assessment.priorityBand).toBe("critical");
     expect(assessment.rationale).toBe("Core billing dependency");
+  });
+
+  it("computes deterministic importance percentages at boundaries and rejects out-of-range inputs", () => {
+    expect(calculateImportancePercentage(0)).toBe(0);
+    expect(calculateImportancePercentage(6.6)).toBe(66);
+    expect(calculateImportancePercentage(7.75)).toBe(78);
+    expect(calculateImportancePercentage(10)).toBe(100);
+
+    expect(() => calculateImportancePercentage(-0.1)).toThrow(RangeError);
+    expect(() => calculateImportancePercentage(10.1)).toThrow(RangeError);
+    expect(() => calculateImportancePercentage(Number.NaN)).toThrow(RangeError);
   });
 });

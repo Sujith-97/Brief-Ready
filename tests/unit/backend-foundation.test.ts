@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
 import { z } from "zod";
 import {
   ConflictError,
@@ -19,6 +20,7 @@ import {
   resolveRequestId,
   validateOrGenerateRequestId,
 } from "@/lib/api/handler";
+import { requireGeminiClient } from "@/lib/gemini/client";
 import { uuidSchema } from "@/lib/validation";
 import { DomainInvariantError, NotImplementedServiceError } from "@/services";
 
@@ -176,6 +178,133 @@ describe("Version 0.1 backend foundation", () => {
       expect(parsed.requestId).toBe(VALID_REQUEST_ID);
       expect((parsed.metadata as Record<string, unknown>).token).toBe("[REDACTED]");
       expect((parsed.metadata as Record<string, unknown>).self).toBe("[Circular]");
+    });
+
+    it("scrubs Postgres row dumps, Key values, invalid syntax inputs, and nested error causes", () => {
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const rootCause = {
+        code: "23505",
+        message: 'invalid input syntax for type uuid: "raw-user-uuid-input"',
+        details: 'Key (project_id, code)=(1111, USER-CODE-999) already exists.',
+      };
+      const midError = new Error(
+        'Failing row contains (id-1, "Confidential Client Brief", "Bearer tok_nested_123")',
+        { cause: rootCause },
+      );
+      const topError = new Error(
+        "Database write failed with password=db_pass_abc and apiKey=AIzaSyNestedFakeKey1234567890123",
+        { cause: midError },
+      );
+
+      logger.error("Nested failure", {
+        requestId: VALID_REQUEST_ID,
+        error: topError,
+      });
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const logged = errorSpy.mock.calls[0]?.[0] as string;
+      expect(logged).not.toContain("raw-user-uuid-input");
+      expect(logged).not.toContain("USER-CODE-999");
+      expect(logged).not.toContain("Confidential Client Brief");
+      expect(logged).not.toContain("tok_nested_123");
+      expect(logged).not.toContain("db_pass_abc");
+      expect(logged).not.toContain("AIzaSyNestedFakeKey1234567890123");
+      expect(logged).toContain("Key (project_id, code)=([REDACTED])");
+      expect(logged).toContain("Failing row contains ([REDACTED])");
+    });
+  });
+
+  describe("Gemini configuration error handling", () => {
+    it("throws ConfigurationError from requireGeminiClient when GEMINI_API_KEY is missing and maps to 503", async () => {
+      vi.stubEnv("GEMINI_API_KEY", "");
+      vi.spyOn(console, "error").mockImplementation(() => {});
+
+      let caught: unknown;
+      try {
+        requireGeminiClient();
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ConfigurationError);
+      const res = handleRouteError(caught, new Request("http://localhost/api/analysis", {
+        headers: { "x-request-id": VALID_REQUEST_ID },
+      }));
+      const body = (await res.json()) as {
+        ok: boolean;
+        error: { code: string; message: string; details?: unknown };
+        meta: { requestId?: string };
+      };
+
+      expect(res.status).toBe(503);
+      expect(body.ok).toBe(false);
+      expect(body.error.code).toBe("CONFIGURATION_ERROR");
+      expect(body.error.message).not.toContain("GEMINI_API_KEY");
+      expect(body.error.details).toBeUndefined();
+      expect(body.meta.requestId).toBe(VALID_REQUEST_ID);
+    });
+  });
+
+  describe("Supabase SSR middleware cookie and cache header forwarding", () => {
+    it("forwards @supabase/ssr setAll cache-prevention headers alongside refreshed cookies", async () => {
+      vi.resetModules();
+      vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://example.supabase.co");
+      vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "test-anon-key");
+
+      vi.doMock("@supabase/ssr", () => ({
+        createServerClient: (
+          _url: string,
+          _key: string,
+          options: {
+            cookies: {
+              getAll: () => Array<{ name: string; value: string }>;
+              setAll: (
+                cookies: Array<{
+                  name: string;
+                  value: string;
+                  options: Record<string, unknown>;
+                }>,
+                headers: Record<string, string>,
+              ) => void;
+            };
+          },
+        ) => ({
+          auth: {
+            getUser: async () => {
+              options.cookies.setAll(
+                [
+                  {
+                    name: "sb-access-token",
+                    value: "refreshed-token",
+                    options: { path: "/", httpOnly: true },
+                  },
+                ],
+                {
+                  "Cache-Control":
+                    "private, no-cache, no-store, must-revalidate, max-age=0",
+                  Expires: "0",
+                  Pragma: "no-cache",
+                },
+              );
+              return { data: { user: null }, error: null };
+            },
+          },
+        }),
+      }));
+
+      const { updateSupabaseSession } = await import("@/lib/supabase/middleware");
+      const req = new NextRequest("http://localhost/dashboard");
+      const res = await updateSupabaseSession(req);
+
+      expect(res.cookies.get("sb-access-token")?.value).toBe("refreshed-token");
+      expect(res.headers.get("Cache-Control")).toBe(
+        "private, no-cache, no-store, must-revalidate, max-age=0",
+      );
+      expect(res.headers.get("Expires")).toBe("0");
+      expect(res.headers.get("Pragma")).toBe("no-cache");
+
+      vi.doUnmock("@supabase/ssr");
     });
   });
 

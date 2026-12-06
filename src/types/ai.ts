@@ -61,3 +61,50 @@ export interface AiAnalysisStructuredOutput {
     promptVersion: string;
   };
 }
+
+export interface AiVerificationMissedRequirement {
+  title: string;
+  description: string;
+  category: RequirementCategory;
+  suggestedClassification: RequirementClassification;
+  evidenceExcerpt: string;
+  reason: string;
+}
+
+export interface AiVerificationIssue {
+  relatedRequirementTempKey: string | null;
+  severity: "low" | "medium" | "high";
+  summary: string;
+  detail: string;
+}
+
+export interface AiVerificationImportanceFlag {
+  requirementTempKey: string;
+  issue: string;
+  suggestedClassification?: RequirementClassification;
+  suggestedAdjustmentNote: string;
+}
+
+export interface AiVerificationReport {
+  verificationSummary: string;
+  missedRequirements: AiVerificationMissedRequirement[];
+  contradictions: AiVerificationIssue[];
+  unsupportedAssumptions: AiVerificationIssue[];
+  incorrectInterpretations: AiVerificationIssue[];
+  missingEvidence: AiVerificationIssue[];
+  importanceClassificationFlags: AiVerificationImportanceFlag[];
+  modelMetadata?: {
+    model: string;
+    promptVersion: string;
+  };
+}
+
+export interface GroundedAnalysisResult {
+  analysis: AiAnalysisStructuredOutput;
+  downgradedRequirementTempKeys: string[];
+  droppedInvalidLinksCount: number;
+  ungroundedEvidenceItems: Array<{
+    requirementTempKey: string;
+    excerpt: string;
+  }>;
+}

@@ -48,6 +48,21 @@ export function calculateImportanceScore(
   return Math.round(weighted * 100) / 100;
 }
 
+export function calculateImportancePercentage(weightedScore: number): number {
+  if (!Number.isFinite(weightedScore)) {
+    throw new RangeError("Weighted importance score must be a finite number.");
+  }
+  if (
+    weightedScore < IMPORTANCE_FACTOR_MIN ||
+    weightedScore > IMPORTANCE_FACTOR_MAX
+  ) {
+    throw new RangeError(
+      `Weighted importance score must be between ${IMPORTANCE_FACTOR_MIN} and ${IMPORTANCE_FACTOR_MAX}. Received ${weightedScore}.`,
+    );
+  }
+  return Math.round((weightedScore / IMPORTANCE_FACTOR_MAX) * 100);
+}
+
 export function getImportanceBand(weightedScore: number): ImportanceBand {
   if (weightedScore >= 8) return "critical";
   if (weightedScore >= 6) return "high";
@@ -63,6 +78,7 @@ export function buildImportanceAssessment(
   return {
     factors,
     weightedScore,
+    importancePercentage: calculateImportancePercentage(weightedScore),
     priorityBand: getImportanceBand(weightedScore),
     rationale,
   };

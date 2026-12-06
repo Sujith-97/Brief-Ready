@@ -142,6 +142,7 @@ export interface Database {
           severity: MissingInfoSeverity;
           status: MissingInfoStatus;
           related_requirement_ids: string[];
+          resolution_note: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -155,11 +156,44 @@ export interface Database {
           severity: MissingInfoSeverity;
           status?: MissingInfoStatus;
           related_requirement_ids?: string[];
+          resolution_note?: string | null;
           created_at?: string;
           updated_at?: string;
         };
         Update: Partial<
           Database["public"]["Tables"]["missing_information"]["Insert"]
+        >;
+        Relationships: [];
+      };
+      analysis_runs: {
+        Row: {
+          id: string;
+          project_id: string;
+          owner_id: string;
+          source_type: SourceType;
+          source_label: string;
+          source_text: string;
+          analysis_summary: string;
+          verification_report: Json;
+          grounding_report: Json;
+          created_requirement_ids: string[];
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          project_id: string;
+          owner_id: string;
+          source_type: SourceType;
+          source_label: string;
+          source_text: string;
+          analysis_summary?: string;
+          verification_report?: Json;
+          grounding_report?: Json;
+          created_requirement_ids?: string[];
+          created_at?: string;
+        };
+        Update: Partial<
+          Database["public"]["Tables"]["analysis_runs"]["Insert"]
         >;
         Relationships: [];
       };
@@ -325,6 +359,63 @@ export interface Database {
       };
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      create_requirements_with_evidence: {
+        Args: {
+          p_project_id: string;
+          p_items: Json;
+        };
+        Returns: {
+          requirement_id: string;
+          code: string;
+        }[];
+      };
+      persist_project_analysis: {
+        Args: {
+          p_project_id: string;
+          p_requirements: Json;
+          p_missing_info: Json;
+          p_clarifications: Json;
+          p_project_status: string;
+          p_analysis_summary?: string | null;
+        };
+        Returns: Json;
+      };
+      update_requirement_details: {
+        Args: {
+          p_requirement_id: string;
+          p_patch: Json;
+        };
+        Returns: Database["public"]["Tables"]["requirements"]["Row"][];
+      };
+      review_requirement_approval: {
+        Args: {
+          p_requirement_id: string;
+          p_approval_status: string;
+          p_reviewer_notes?: string | null;
+        };
+        Returns: Database["public"]["Tables"]["requirements"]["Row"][];
+      };
+      add_requirement_evidence: {
+        Args: {
+          p_project_id: string;
+          p_requirement_id: string;
+          p_items: Json;
+        };
+        Returns: Database["public"]["Tables"]["requirement_evidence"]["Row"][];
+      };
+      create_requirement_brief_version: {
+        Args: {
+          p_project_id: string;
+          p_status: string;
+          p_title: string;
+          p_summary: string;
+          p_sections: Json;
+          p_approved_requirement_ids: string[];
+          p_unresolved_missing_info_ids: string[];
+        };
+        Returns: Database["public"]["Tables"]["requirement_briefs"]["Row"][];
+      };
+    };
   };
 }
