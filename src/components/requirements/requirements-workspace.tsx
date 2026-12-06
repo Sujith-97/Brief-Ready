@@ -42,6 +42,7 @@ export interface RequirementsWorkspaceProps {
   initialRequirements: Requirement[];
   initialMissingInfo: MissingInformation[];
   serviceAvailable: boolean;
+  selectedRequirementId?: string | null;
   onGoToOverview?: () => void;
 }
 
@@ -81,14 +82,21 @@ export function RequirementsWorkspace({
   initialRequirements,
   initialMissingInfo,
   serviceAvailable,
+  selectedRequirementId = null,
   onGoToOverview,
 }: RequirementsWorkspaceProps) {
   const [requirements, setRequirements] = React.useState<Requirement[]>(initialRequirements);
   const [missingInfo, setMissingInfo] = React.useState<MissingInformation[]>(initialMissingInfo);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [expandedId, setExpandedId] = React.useState<string | null>(
-    initialRequirements[0]?.id ?? null,
+    selectedRequirementId ?? initialRequirements[0]?.id ?? null,
   );
+
+  React.useEffect(() => {
+    if (selectedRequirementId) {
+      setExpandedId(selectedRequirementId);
+    }
+  }, [selectedRequirementId]);
   const [updatingId, setUpdatingId] = React.useState<string | null>(null);
   const [feedback, setFeedback] = React.useState<{
     type: "error" | "success";

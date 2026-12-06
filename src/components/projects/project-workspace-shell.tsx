@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
+import { ClarificationsWorkspace } from "@/components/clarifications/clarifications-workspace";
 import { ProjectStatusBadge } from "@/components/dashboard/project-status-badge";
 import { EmptyState } from "@/components/layout/empty-state";
 import { RequirementsWorkspace } from "@/components/requirements/requirements-workspace";
@@ -100,7 +101,18 @@ const TABS: {
 export interface ProjectWorkspaceShellProps {
   projectId: string;
   overview: ProjectOverviewData;
+  initialTab?: string;
+  initialRequirementId?: string;
 }
+
+const VALID_TABS: WorkspaceTab[] = [
+  "overview",
+  "requirements",
+  "clarifications",
+  "brief",
+  "checklist",
+  "readiness",
+];
 
 function formatDate(isoDate: string): string {
   const date = new Date(isoDate);
@@ -120,11 +132,23 @@ function computePercentage(part: number | null, total: number | null): number | 
 export function ProjectWorkspaceShell({
   projectId,
   overview,
+  initialTab,
+  initialRequirementId,
 }: ProjectWorkspaceShellProps) {
   const router = useRouter();
   const { project, metrics, readinessAssessment } = overview;
 
-  const [activeTab, setActiveTab] = React.useState<WorkspaceTab>("overview");
+  const resolvedInitialTab: WorkspaceTab = VALID_TABS.includes(
+    initialTab as WorkspaceTab,
+  )
+    ? (initialTab as WorkspaceTab)
+    : "overview";
+
+  const [activeTab, setActiveTab] =
+    React.useState<WorkspaceTab>(resolvedInitialTab);
+  const [focusedRequirementId, setFocusedRequirementId] = React.useState<
+    string | null
+  >(initialRequirementId ?? null);
   const [sourceText, setSourceText] = React.useState(
     project?.rawInputText ?? "",
   );
@@ -787,15 +811,25 @@ export function ProjectWorkspaceShell({
           initialRequirements={overview.requirements}
           initialMissingInfo={overview.missingInformation}
           serviceAvailable={overview.requirementsServiceAvailable}
+          selectedRequirementId={focusedRequirementId}
           onGoToOverview={() => setActiveTab("overview")}
         />
       ) : null}
 
+      {/* Phase 4: Clarifications Management */}
       {activeTab === "clarifications" ? (
-        <EmptyState
-          icon={MessageCircleQuestion}
-          title="No clarification questions yet"
-          description="Questions generated from unclear requirements or missing decisions will appear here for client follow-up and review."
+        <ClarificationsWorkspace
+          mode="project"
+          projectId={projectId}
+          projectName={project?.name ?? "Project Workspace"}
+          initialClarifications={overview.clarifications}
+          requirements={overview.requirements}
+          missingInformation={overview.missingInformation}
+          serviceAvailable={overview.clarificationsServiceAvailable}
+          onNavigateToRequirement={(reqId) => {
+            setFocusedRequirementId(reqId);
+            setActiveTab("requirements");
+          }}
         />
       ) : null}
 

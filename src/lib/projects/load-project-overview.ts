@@ -11,6 +11,7 @@ import {
   requirementService,
 } from "@/services";
 import type {
+  ClarificationQuestion,
   MissingInformation,
   Project,
   ReadinessAssessment,
@@ -37,7 +38,9 @@ export interface ProjectOverviewData {
   project: Project | null;
   requirements: Requirement[];
   missingInformation: MissingInformation[];
+  clarifications: ClarificationQuestion[];
   requirementsServiceAvailable: boolean;
+  clarificationsServiceAvailable: boolean;
   readinessAssessment: ReadinessAssessment | null;
   metrics: ProjectOverviewMetrics;
 }
@@ -83,7 +86,9 @@ export async function loadProjectOverviewData(
       project: null,
       requirements: [],
       missingInformation: [],
+      clarifications: [],
       requirementsServiceAvailable: false,
+      clarificationsServiceAvailable: false,
       readinessAssessment: null,
       metrics: emptyMetrics,
     };
@@ -164,7 +169,9 @@ export async function loadProjectOverviewData(
     project: projectResult.value,
     requirements,
     missingInformation: missingInfoResult.value,
+    clarifications,
     requirementsServiceAvailable: reqResult.ok && missingInfoResult.ok,
+    clarificationsServiceAvailable: clarResult.ok,
     readinessAssessment: readinessResult.value,
     metrics: {
       totalRequirements,

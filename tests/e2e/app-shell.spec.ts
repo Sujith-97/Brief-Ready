@@ -89,6 +89,14 @@ test.describe("BriefReady SaaS shell & dashboard", () => {
 
     await page
       .getByRole("navigation", { name: "Project workspace modules" })
+      .getByRole("button", { name: "Clarifications" })
+      .click();
+    await expect(
+      page.getByText("No clarification questions yet"),
+    ).toBeVisible();
+
+    await page
+      .getByRole("navigation", { name: "Project workspace modules" })
       .getByRole("button", { name: "Readiness" })
       .click();
     await expect(page.getByText("Readiness Not Assessed")).toBeVisible();
