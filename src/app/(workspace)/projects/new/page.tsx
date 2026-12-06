@@ -9,7 +9,7 @@ export default function NewProjectPage() {
     <div className="space-y-6">
       <PageHeader
         title="New Project"
-        description="Set up a project workspace with client context and initial discovery notes."
+        description="Set up a project workspace and capture your client's initial requirements."
         actions={
           <Button asChild variant="outline" size="sm">
             <Link href="/projects">

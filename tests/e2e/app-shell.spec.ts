@@ -23,7 +23,16 @@ test.describe("BriefReady SaaS shell & dashboard", () => {
       .click();
     await expect(page).toHaveURL(/\/projects\?view=active$/);
     await expect(
-      page.getByRole("heading", { level: 1, name: "Active Projects" }),
+      page.getByRole("heading", { level: 1, name: "Projects" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("textbox", { name: "Search projects by name" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Grid view" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "List view" }),
     ).toBeVisible();
 
     await page
@@ -70,12 +79,18 @@ test.describe("BriefReady SaaS shell & dashboard", () => {
       page.getByRole("heading", { level: 1, name: "Project Workspace" }),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Requirements & Gaps" }).click();
+    await page
+      .getByRole("navigation", { name: "Project workspace modules" })
+      .getByRole("button", { name: "Requirements" })
+      .click();
     await expect(
       page.getByText("No requirements extracted for this project"),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Readiness" }).click();
+    await page
+      .getByRole("navigation", { name: "Project workspace modules" })
+      .getByRole("button", { name: "Readiness" })
+      .click();
     await expect(page.getByText("Readiness Not Assessed")).toBeVisible();
   });
 });
