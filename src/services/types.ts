@@ -25,12 +25,15 @@ import type {
   RequirementBrief,
   SourceEvidence,
   SourceType,
+  VerificationFindingReview,
 } from "@/types";
 import type {
+  AcceptMissedRequirementInput,
   AddRequirementEvidenceActionInput,
   CreateClarificationQuestionInput,
   CreateProjectInput,
   CreateChecklistTaskInput,
+  DismissVerificationFindingInput,
   RequirementApprovalActionInput,
   ReviewClarificationResponseInput,
   RunAnalysisRequest,
@@ -294,6 +297,11 @@ export interface RunProjectAnalysisResult {
   };
 }
 
+export interface AcceptMissedRequirementResult {
+  requirement: Requirement;
+  review: VerificationFindingReview;
+}
+
 export interface AnalysisService {
   runProjectAnalysis(
     ctx: ServiceContext,
@@ -304,4 +312,12 @@ export interface AnalysisService {
     projectId: string,
     pagination?: PaginationInput,
   ): Promise<PaginatedResult<AnalysisRunRecord>>;
+  acceptMissedRequirement?(
+    ctx: ServiceContext,
+    input: AcceptMissedRequirementInput,
+  ): Promise<AcceptMissedRequirementResult>;
+  dismissVerificationFinding?(
+    ctx: ServiceContext,
+    input: DismissVerificationFindingInput,
+  ): Promise<VerificationFindingReview>;
 }

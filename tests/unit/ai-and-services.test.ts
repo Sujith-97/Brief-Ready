@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ConflictError,
   ConfigurationError,
   ExternalServiceError,
   NotFoundError,
 } from "@/backend/errors";
 import { SAMPLE_AI_ANALYSIS_FIXTURE } from "@/lib/gemini/fixtures/sample-analysis";
-import { validateAndGroundAiAnalysis } from "@/lib/validation";
+import {
+  isExactExcerptInSource,
+  validateAndGroundAiAnalysis,
+} from "@/lib/validation";
 import { buildRequirementExtractionPrompt } from "@/prompts";
 import { GeminiExtractionService } from "@/services/ai/extraction.service";
 import { SupabaseAnalysisService } from "@/services/analysis.service";
@@ -544,9 +548,7 @@ describe("AI pipeline, grounding, verification, and domain services", () => {
     expect(assessment.status).toBe("needs_clarification");
     expect(assessment.isBriefReady).toBe(false);
     expect(createSnapshot).toHaveBeenCalledTimes(1);
-    expect(updateProject).toHaveBeenCalledWith({ userId: USER_ID }, PROJECT_ID, {
-      readinessScore: 35,
-    });
+    expect(updateProject).not.toHaveBeenCalled();
   });
 
   it("SupabaseAnalysisService prevents overlapping failed analyses from overwriting newer completed statuses or restoring 'analyzing'", async () => {
@@ -1177,7 +1179,13 @@ describe("AI pipeline, grounding, verification, and domain services", () => {
     const persisted = await svc.assessProject({ userId: USER_ID }, PROJECT_ID);
     expect(persisted.score).toBe(100);
     expect(createSnapshot).toHaveBeenCalledTimes(1);
-    expect(updateProject).toHaveBeenCalledTimes(1);
+    expect(updateProject).not.toHaveBeenCalled();
+
+    createSnapshot.mockRejectedValueOnce(new Error("RPC rolled back"));
+    await expect(svc.assessProject({ userId: USER_ID }, PROJECT_ID)).rejects.toThrow(
+      "RPC rolled back",
+    );
+    expect(updateProject).not.toHaveBeenCalled();
 
     const history = await svc.listHistory(
       { userId: USER_ID },
@@ -1331,5 +1339,465 @@ describe("AI pipeline, grounding, verification, and domain services", () => {
     expect(addEvidence).toHaveBeenCalledTimes(1);
     expect(updateDetails).not.toHaveBeenCalled();
     expect(updateApproval).not.toHaveBeenCalled();
+  });
+
+  it("SupabaseAnalysisService promotes grounded missed requirements as pending, prevents duplicates, and records dismissals", async () => {
+    const RUN_ID = "88888888-8888-4888-8888-888888888888";
+    const REVIEW_ID = "99999999-9999-4999-8999-999999999999";
+
+    const makeRun = (evidenceExcerpt: string) => ({
+      id: RUN_ID,
+      projectId: PROJECT_ID,
+      sourceType: "transcript" as const,
+      sourceLabel: "Kickoff",
+      sourceText:
+        "Users need role-based views. Audit logs must retain 90 days for compliance.",
+      analysisSummary: "Summary",
+      verificationReport: {
+        verificationSummary: "Found 1 missed requirement and 1 contradiction.",
+        missedRequirements: [
+          {
+            title: "Retain audit logs for 90 days",
+            description: "Store immutable audit events for 90 days.",
+            category: "non_functional",
+            suggestedClassification: "confirmed",
+            evidenceExcerpt,
+            reason: "Explicit compliance sentence omitted in Pass 1.",
+          },
+        ],
+        contradictions: [
+          {
+            relatedRequirementTempKey: "req-1",
+            severity: "medium",
+            summary: "Minor wording ambiguity",
+            detail: "Section A vs Section B",
+          },
+        ],
+        unsupportedAssumptions: [],
+        incorrectInterpretations: [],
+        missingEvidence: [],
+        importanceClassificationFlags: [],
+      },
+      groundingReport: {},
+      createdRequirementIds: [],
+      createdAt: "2026-12-06T00:00:00Z",
+    });
+
+    // 1. Rejects ungrounded missed requirement excerpt
+    const ungroundedSvc = new SupabaseAnalysisService(
+      { getById: vi.fn().mockResolvedValue({ id: PROJECT_ID }) } as never,
+      { listAllByProject: vi.fn().mockResolvedValue([]) } as never,
+      {} as never,
+      {} as never,
+      {
+        getAnalysisRunById: vi
+          .fn()
+          .mockResolvedValue(makeRun("Hallucinated excerpt absent from transcript")),
+        getVerificationReview: vi.fn().mockResolvedValue(null),
+        promoteMissedRequirement: vi.fn(),
+      } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      ungroundedSvc.acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(DomainInvariantError);
+
+    // 2. Rejects duplicate promotion when finding already reviewed
+    const alreadyReviewedSvc = new SupabaseAnalysisService(
+      { getById: vi.fn().mockResolvedValue({ id: PROJECT_ID }) } as never,
+      { listAllByProject: vi.fn().mockResolvedValue([]) } as never,
+      {} as never,
+      {} as never,
+      {
+        getAnalysisRunById: vi
+          .fn()
+          .mockResolvedValue(makeRun("Audit logs must retain 90 days for compliance.")),
+        getVerificationReview: vi.fn().mockResolvedValue({
+          id: REVIEW_ID,
+          action: "promoted",
+        }),
+        promoteMissedRequirement: vi.fn(),
+      } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      alreadyReviewedSvc.acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    // 3. Rejects duplicate promotion when equivalent requirement title already exists in project
+    const duplicateTitleSvc = new SupabaseAnalysisService(
+      { getById: vi.fn().mockResolvedValue({ id: PROJECT_ID }) } as never,
+      {
+        listAllByProject: vi
+          .fn()
+          .mockResolvedValue([{ id: REQ_ID, title: "Retain audit logs for 90 days" }]),
+      } as never,
+      {} as never,
+      {} as never,
+      {
+        getAnalysisRunById: vi
+          .fn()
+          .mockResolvedValue(makeRun("Audit logs must retain 90 days for compliance.")),
+        getVerificationReview: vi.fn().mockResolvedValue(null),
+        promoteMissedRequirement: vi.fn(),
+      } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      duplicateTitleSvc.acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    // 4. Promotes valid grounded missed requirement as pending with TS-computed importance score
+    const promoteMock = vi.fn().mockResolvedValue({
+      requirement: { id: REQ_ID, approvalStatus: "pending" },
+      review: { id: REVIEW_ID, action: "promoted", promotedRequirementId: REQ_ID },
+    });
+    const dismissMock = vi.fn().mockResolvedValue({
+      id: REVIEW_ID,
+      action: "dismissed",
+      reason: "Covered by existing scope",
+    });
+
+    const validSvc = new SupabaseAnalysisService(
+      { getById: vi.fn().mockResolvedValue({ id: PROJECT_ID }) } as never,
+      { listAllByProject: vi.fn().mockResolvedValue([]) } as never,
+      {} as never,
+      {} as never,
+      {
+        getAnalysisRunById: vi
+          .fn()
+          .mockResolvedValue(makeRun("Audit logs must retain 90 days for compliance.")),
+        getVerificationReview: vi.fn().mockResolvedValue(null),
+        promoteMissedRequirement: promoteMock,
+        dismissVerificationFinding: dismissMock,
+      } as never,
+      {} as never,
+      {} as never,
+    );
+
+    const accepted = await validSvc.acceptMissedRequirement!(
+      { userId: USER_ID },
+      {
+        analysisRunId: RUN_ID,
+        findingIndex: 0,
+        importanceFactors: {
+          scopeImpact: 8,
+          timeCostImpact: 6,
+          dependencyImpact: 4,
+          urgency: 9,
+        },
+        reason: "Verified against SOW",
+      },
+    );
+    expect(accepted.requirement.approvalStatus).toBe("pending");
+    expect(promoteMock).toHaveBeenCalledWith(
+      { userId: USER_ID },
+      {
+        analysisRunId: RUN_ID,
+        findingIndex: 0,
+        scopeImpact: 8,
+        timeCostImpact: 6,
+        dependencyImpact: 4,
+        urgency: 9,
+        weightedImportanceScore: 6.6,
+        reason: "Verified against SOW",
+      },
+    );
+
+    // 4b. Rejects invalid finding index on acceptMissedRequirement
+    await expect(
+      validSvc.acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 99 },
+      ),
+    ).rejects.toBeInstanceOf(NotFoundError);
+
+    // 4c. Rejects cross-user / unowned run or project access
+    const crossUserSvc = new SupabaseAnalysisService(
+      { getById: vi.fn().mockResolvedValue(null) } as never,
+      { listAllByProject: vi.fn().mockResolvedValue([]) } as never,
+      {} as never,
+      {} as never,
+      {
+        getAnalysisRunById: vi.fn().mockResolvedValue(null),
+        promoteMissedRequirement: vi.fn(),
+      } as never,
+      {} as never,
+      {} as never,
+    );
+    await expect(
+      crossUserSvc.acceptMissedRequirement!(
+        { userId: "other-user" },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(NotFoundError);
+
+    // 4d. Propagates RPC rollback failures without fabricating partial state
+    promoteMock.mockRejectedValueOnce(new Error("Transaction rolled back"));
+    await expect(
+      validSvc.acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toThrow("Transaction rolled back");
+
+    // 5. Dismisses verification finding with recorded reason and rejects out-of-range index
+    const dismissed = await validSvc.dismissVerificationFinding!(
+      { userId: USER_ID },
+      {
+        analysisRunId: RUN_ID,
+        findingKind: "contradiction",
+        findingIndex: 0,
+        reason: "Covered by existing scope",
+      },
+    );
+    expect(dismissed.action).toBe("dismissed");
+    expect(dismissMock).toHaveBeenCalledWith(
+      { userId: USER_ID },
+      expect.objectContaining({
+        findingKind: "contradiction",
+        findingIndex: 0,
+        reason: "Covered by existing scope",
+      }),
+    );
+
+    await expect(
+      validSvc.dismissVerificationFinding!(
+        { userId: USER_ID },
+        {
+          analysisRunId: RUN_ID,
+          findingKind: "contradiction",
+          findingIndex: 5,
+          reason: "Invalid index",
+        },
+      ),
+    ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it("enforces exact substring evidence grounding on missed-requirement promotion", async () => {
+    const RUN_ID = "88888888-8888-4888-8888-888888888888";
+    const sourceText =
+      'Client said: "Audit logs must retain  90 days" for compliance.';
+
+    expect(
+      isExactExcerptInSource(
+        '  "Audit logs must retain  90 days"  ',
+        sourceText,
+      ),
+    ).toBe(true);
+    expect(
+      isExactExcerptInSource('"audit logs must retain  90 days"', sourceText),
+    ).toBe(false);
+    expect(
+      isExactExcerptInSource('"Audit logs must retain 90 days"', sourceText),
+    ).toBe(false);
+    expect(
+      isExactExcerptInSource("“Audit logs must retain  90 days”", sourceText),
+    ).toBe(false);
+    expect(isExactExcerptInSource("  1234567  ", "1234567 in source")).toBe(
+      false,
+    );
+    expect(isExactExcerptInSource("Audit logs", null)).toBe(false);
+    expect(isExactExcerptInSource("Audit logs", "   ")).toBe(false);
+
+    const buildSvc = (excerpt: string, storedSource: string) =>
+      new SupabaseAnalysisService(
+        { getById: vi.fn().mockResolvedValue({ id: PROJECT_ID }) } as never,
+        { listAllByProject: vi.fn().mockResolvedValue([]) } as never,
+        {} as never,
+        {} as never,
+        {
+          getAnalysisRunById: vi.fn().mockResolvedValue({
+            id: RUN_ID,
+            projectId: PROJECT_ID,
+            sourceType: "transcript",
+            sourceLabel: "Kickoff",
+            sourceText: storedSource,
+            analysisSummary: "Summary",
+            verificationReport: {
+              missedRequirements: [
+                {
+                  title: "Retain audit logs",
+                  description: "Audit log retention requirement.",
+                  category: "non_functional",
+                  suggestedClassification: "confirmed",
+                  evidenceExcerpt: excerpt,
+                  reason: "Found in source",
+                },
+              ],
+            },
+            groundingReport: {},
+            createdRequirementIds: [],
+            createdAt: "2026-12-06T00:00:00Z",
+          }),
+          getVerificationReview: vi.fn().mockResolvedValue(null),
+          promoteMissedRequirement: vi.fn().mockResolvedValue({
+            requirement: { id: REQ_ID, approvalStatus: "pending" },
+            review: { id: "rev-1", action: "promoted" },
+          }),
+        } as never,
+        {} as never,
+        {} as never,
+      );
+
+    // Exact match (with surrounding whitespace) succeeds
+    await expect(
+      buildSvc('  "Audit logs must retain  90 days"  ', sourceText).acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).resolves.toMatchObject({ requirement: { approvalStatus: "pending" } });
+
+    // Capitalization change rejected
+    await expect(
+      buildSvc('"audit logs must retain  90 days"', sourceText).acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(DomainInvariantError);
+
+    // Altered internal whitespace rejected
+    await expect(
+      buildSvc('"Audit logs must retain 90 days"', sourceText).acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(DomainInvariantError);
+
+    // Shorter than 8 chars after trimming rejected
+    await expect(
+      buildSvc("  Client ", sourceText).acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(DomainInvariantError);
+
+    // Empty source rejected
+    await expect(
+      buildSvc("Audit logs must retain", "   ").acceptMissedRequirement!(
+        { userId: USER_ID },
+        { analysisRunId: RUN_ID, findingIndex: 0 },
+      ),
+    ).rejects.toBeInstanceOf(DomainInvariantError);
+  });
+
+  it("validates verification finding object shape, duplicates, and cross-user access on dismissal", async () => {
+    const RUN_ID = "88888888-8888-4888-8888-888888888888";
+
+    // Rejects invalid finding object ({}) in stored verificationReport
+    const badFindingSvc = new SupabaseAnalysisService(
+      { getById: vi.fn().mockResolvedValue({ id: PROJECT_ID }) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {
+        getAnalysisRunById: vi.fn().mockResolvedValue({
+          id: RUN_ID,
+          projectId: PROJECT_ID,
+          sourceType: "note",
+          sourceLabel: "Note",
+          sourceText: "Valid source material text",
+          verificationReport: {
+            unsupportedAssumptions: [{}],
+          },
+        }),
+        getVerificationReview: vi.fn().mockResolvedValue(null),
+        dismissVerificationFinding: vi.fn(),
+      } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      badFindingSvc.dismissVerificationFinding!(
+        { userId: USER_ID },
+        {
+          analysisRunId: RUN_ID,
+          findingKind: "unsupported_assumption",
+          findingIndex: 0,
+          reason: "Invalid object",
+        },
+      ),
+    ).rejects.toBeInstanceOf(DomainInvariantError);
+
+    // Rejects duplicate dismissal
+    const dupSvc = new SupabaseAnalysisService(
+      { getById: vi.fn().mockResolvedValue({ id: PROJECT_ID }) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {
+        getAnalysisRunById: vi.fn().mockResolvedValue({
+          id: RUN_ID,
+          projectId: PROJECT_ID,
+          sourceType: "note",
+          sourceLabel: "Note",
+          sourceText: "Valid source material text",
+          verificationReport: {
+            missingEvidence: [{ summary: "Missing", detail: "Detail", severity: "low" }],
+          },
+        }),
+        getVerificationReview: vi.fn().mockResolvedValue({
+          id: "rev-1",
+          action: "dismissed",
+        }),
+        dismissVerificationFinding: vi.fn(),
+      } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      dupSvc.dismissVerificationFinding!(
+        { userId: USER_ID },
+        {
+          analysisRunId: RUN_ID,
+          findingKind: "missing_evidence",
+          findingIndex: 0,
+          reason: "Already dismissed",
+        },
+      ),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    // Rejects cross-user dismissal when run belongs to another user
+    const crossUserSvc = new SupabaseAnalysisService(
+      { getById: vi.fn().mockResolvedValue(null) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {
+        getAnalysisRunById: vi.fn().mockResolvedValue(null),
+        dismissVerificationFinding: vi.fn(),
+      } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      crossUserSvc.dismissVerificationFinding!(
+        { userId: "other-user" },
+        {
+          analysisRunId: RUN_ID,
+          findingKind: "contradiction",
+          findingIndex: 0,
+          reason: "Unauthorized attempt",
+        },
+      ),
+    ).rejects.toBeInstanceOf(NotFoundError);
   });
 });

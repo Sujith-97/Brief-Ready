@@ -20,7 +20,10 @@ export function apiSuccess<T>(
       data,
       meta: buildMeta(requestId),
     },
-    { status },
+    {
+      status,
+      ...(requestId ? { headers: { "x-request-id": requestId } } : {}),
+    },
   );
 }
 
@@ -41,7 +44,10 @@ export function apiError(
       },
       meta: buildMeta(requestId),
     },
-    { status },
+    {
+      status,
+      ...(requestId ? { headers: { "x-request-id": requestId } } : {}),
+    },
   );
 }
 

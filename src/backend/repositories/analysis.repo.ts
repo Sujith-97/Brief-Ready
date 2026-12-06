@@ -1,5 +1,6 @@
 import "server-only";
 
+import { NotFoundError } from "@/backend/errors";
 import type {
   AnalysisRunRecord,
   Database,
@@ -8,9 +9,12 @@ import type {
   MissingInfoSeverity,
   MissingInfoStatus,
   ProjectStatus,
+  Requirement,
   RequirementCategory,
   RequirementClassification,
   SourceType,
+  VerificationFindingKind,
+  VerificationFindingReview,
 } from "@/types";
 import { resolveServerDbClient } from "./db-client";
 import { mapPostgresError } from "./db-errors";
@@ -20,16 +24,47 @@ import {
   normalizePagination,
   requireExactCount,
 } from "./pagination";
+import { requirementRepository } from "./requirement.repo";
 import type {
   PaginatedResult,
   PaginationInput,
   RepositoryContext,
+  ServerDatabaseClient,
 } from "./types";
 
 type AnalysisRunRow = Database["public"]["Tables"]["analysis_runs"]["Row"];
+type VerificationReviewRow =
+  Database["public"]["Tables"]["verification_finding_reviews"]["Row"];
 
 const ANALYSIS_RUN_COLUMNS =
   "id, project_id, owner_id, source_type, source_label, source_text, analysis_summary, verification_report, grounding_report, created_requirement_ids, created_at";
+
+const VERIFICATION_REVIEW_COLUMNS =
+  "id, analysis_run_id, project_id, owner_id, finding_kind, finding_index, action, promoted_requirement_id, reason, reviewed_by, reviewed_at";
+
+export interface PromoteMissedRequirementInput {
+  analysisRunId: string;
+  findingIndex: number;
+  scopeImpact: number;
+  timeCostImpact: number;
+  dependencyImpact: number;
+  urgency: number;
+  weightedImportanceScore: number;
+  reason?: string | null;
+}
+
+export interface PromoteMissedRequirementResult {
+  requirement: Requirement;
+  review: VerificationFindingReview;
+}
+
+export interface DismissVerificationFindingRecordInput {
+  analysisRunId: string;
+  projectId: string;
+  findingKind: VerificationFindingKind;
+  findingIndex: number;
+  reason: string;
+}
 
 export interface RecordAnalysisRunInput {
   sourceType: SourceType;
@@ -112,9 +147,47 @@ export interface AnalysisRepository {
     projectId: string,
     pagination?: PaginationInput,
   ): Promise<PaginatedResult<AnalysisRunRecord>>;
+  getAnalysisRunById?(
+    ctx: RepositoryContext,
+    analysisRunId: string,
+  ): Promise<AnalysisRunRecord | null>;
+  getVerificationReview?(
+    ctx: RepositoryContext,
+    analysisRunId: string,
+    findingKind: VerificationFindingKind,
+    findingIndex: number,
+  ): Promise<VerificationFindingReview | null>;
+  promoteMissedRequirement?(
+    ctx: RepositoryContext,
+    input: PromoteMissedRequirementInput,
+  ): Promise<PromoteMissedRequirementResult>;
+  dismissVerificationFinding?(
+    ctx: RepositoryContext,
+    input: DismissVerificationFindingRecordInput,
+  ): Promise<VerificationFindingReview>;
 }
 
-function mapAnalysisRunRow(row: AnalysisRunRow): AnalysisRunRecord {
+function mapVerificationReviewRow(
+  row: VerificationReviewRow,
+): VerificationFindingReview {
+  return {
+    id: row.id,
+    analysisRunId: row.analysis_run_id,
+    projectId: row.project_id,
+    findingKind: row.finding_kind,
+    findingIndex: row.finding_index,
+    action: row.action,
+    promotedRequirementId: row.promoted_requirement_id,
+    reason: row.reason,
+    reviewedBy: row.reviewed_by,
+    reviewedAt: row.reviewed_at,
+  };
+}
+
+function mapAnalysisRunRow(
+  row: AnalysisRunRow,
+  verificationReviews: VerificationFindingReview[] = [],
+): AnalysisRunRecord {
   const verificationReport =
     row.verification_report &&
     typeof row.verification_report === "object" &&
@@ -138,8 +211,43 @@ function mapAnalysisRunRow(row: AnalysisRunRow): AnalysisRunRecord {
     verificationReport,
     groundingReport,
     createdRequirementIds: row.created_requirement_ids ?? [],
+    verificationReviews,
     createdAt: row.created_at,
   };
+}
+
+async function fetchReviewsByAnalysisRunIds(
+  client: ServerDatabaseClient,
+  userId: string,
+  analysisRunIds: string[],
+): Promise<Map<string, VerificationFindingReview[]>> {
+  const grouped = new Map<string, VerificationFindingReview[]>();
+  if (analysisRunIds.length === 0) {
+    return grouped;
+  }
+
+  const { data, error } = await client
+    .from("verification_finding_reviews")
+    .select(VERIFICATION_REVIEW_COLUMNS)
+    .eq("owner_id", userId)
+    .in("analysis_run_id", analysisRunIds)
+    .order("reviewed_at", { ascending: true })
+    .order("id", { ascending: true });
+
+  if (error) {
+    throw mapPostgresError(error, {
+      operation: "select_many",
+      resource: "verification_finding_review",
+    });
+  }
+
+  for (const row of data ?? []) {
+    const existing = grouped.get(row.analysis_run_id) ?? [];
+    existing.push(mapVerificationReviewRow(row));
+    grouped.set(row.analysis_run_id, existing);
+  }
+
+  return grouped;
 }
 
 export class SupabaseAnalysisRepository implements AnalysisRepository {
@@ -291,12 +399,173 @@ export class SupabaseAnalysisRepository implements AnalysisRepository {
       });
     }
 
+    const rows = data ?? [];
+    const reviewsByRun = await fetchReviewsByAnalysisRunIds(
+      client,
+      ctx.userId,
+      rows.map((row) => row.id),
+    );
+
     return buildPaginatedResult(
-      (data ?? []).map(mapAnalysisRunRow),
+      rows.map((row) => mapAnalysisRunRow(row, reviewsByRun.get(row.id) ?? [])),
       page,
       limit,
       requireExactCount(count, "analysis_run"),
     );
+  }
+
+  async getAnalysisRunById(
+    ctx: RepositoryContext,
+    analysisRunId: string,
+  ): Promise<AnalysisRunRecord | null> {
+    const client = await resolveServerDbClient(ctx.client);
+
+    const { data, error } = await client
+      .from("analysis_runs")
+      .select(ANALYSIS_RUN_COLUMNS)
+      .eq("id", analysisRunId)
+      .eq("owner_id", ctx.userId)
+      .maybeSingle();
+
+    if (error) {
+      throw mapPostgresError(error, {
+        operation: "select_single",
+        resource: "analysis_run",
+        notFoundMessage: "Analysis run not found.",
+      });
+    }
+
+    if (!data) {
+      return null;
+    }
+
+    const reviewsByRun = await fetchReviewsByAnalysisRunIds(client, ctx.userId, [
+      data.id,
+    ]);
+
+    return mapAnalysisRunRow(data, reviewsByRun.get(data.id) ?? []);
+  }
+
+  async getVerificationReview(
+    ctx: RepositoryContext,
+    analysisRunId: string,
+    findingKind: VerificationFindingKind,
+    findingIndex: number,
+  ): Promise<VerificationFindingReview | null> {
+    const client = await resolveServerDbClient(ctx.client);
+
+    const { data, error } = await client
+      .from("verification_finding_reviews")
+      .select(VERIFICATION_REVIEW_COLUMNS)
+      .eq("analysis_run_id", analysisRunId)
+      .eq("finding_kind", findingKind)
+      .eq("finding_index", findingIndex)
+      .eq("owner_id", ctx.userId)
+      .maybeSingle();
+
+    if (error) {
+      throw mapPostgresError(error, {
+        operation: "select_single",
+        resource: "verification_finding_review",
+      });
+    }
+
+    return data ? mapVerificationReviewRow(data) : null;
+  }
+
+  async promoteMissedRequirement(
+    ctx: RepositoryContext,
+    input: PromoteMissedRequirementInput,
+  ): Promise<PromoteMissedRequirementResult> {
+    const client = await resolveServerDbClient(ctx.client);
+
+    const { data, error } = await client.rpc(
+      "promote_verification_missed_requirement",
+      {
+        p_analysis_run_id: input.analysisRunId,
+        p_finding_index: input.findingIndex,
+        p_scope_impact: input.scopeImpact,
+        p_time_cost_impact: input.timeCostImpact,
+        p_dependency_impact: input.dependencyImpact,
+        p_urgency: input.urgency,
+        p_weighted_importance_score: input.weightedImportanceScore,
+        p_reason: input.reason ?? null,
+      },
+    );
+
+    if (error) {
+      throw mapPostgresError(error, {
+        operation: "insert",
+        resource: "verification_finding_review",
+        conflictMessage:
+          "This missed requirement finding has already been reviewed or conflicts with an existing requirement.",
+        missingReferenceAsNotFound: true,
+        notFoundMessage: "Analysis run not found.",
+      });
+    }
+
+    const parsed =
+      data && typeof data === "object" && !Array.isArray(data)
+        ? (data as Record<string, unknown>)
+        : {};
+    const requirementId =
+      typeof parsed.requirementId === "string" ? parsed.requirementId : null;
+
+    if (!requirementId) {
+      throw new NotFoundError("Promoted requirement could not be loaded.");
+    }
+
+    const [requirement, review] = await Promise.all([
+      requirementRepository.getById({ userId: ctx.userId, client }, requirementId),
+      this.getVerificationReview(
+        { userId: ctx.userId, client },
+        input.analysisRunId,
+        "missed_requirement",
+        input.findingIndex,
+      ),
+    ]);
+
+    if (!requirement || !review) {
+      throw new NotFoundError("Promoted requirement or review record not found.");
+    }
+
+    return { requirement, review };
+  }
+
+  async dismissVerificationFinding(
+    ctx: RepositoryContext,
+    input: DismissVerificationFindingRecordInput,
+  ): Promise<VerificationFindingReview> {
+    const client = await resolveServerDbClient(ctx.client);
+    await assertProjectOwned(client, ctx.userId, input.projectId);
+
+    const { data, error } = await client
+      .from("verification_finding_reviews")
+      .insert({
+        analysis_run_id: input.analysisRunId,
+        project_id: input.projectId,
+        owner_id: ctx.userId,
+        finding_kind: input.findingKind,
+        finding_index: input.findingIndex,
+        action: "dismissed",
+        promoted_requirement_id: null,
+        reason: input.reason,
+        reviewed_by: ctx.userId,
+      })
+      .select(VERIFICATION_REVIEW_COLUMNS)
+      .single();
+
+    if (error) {
+      throw mapPostgresError(error, {
+        operation: "insert",
+        resource: "verification_finding_review",
+        conflictMessage: "This verification finding has already been reviewed.",
+        missingReferenceAsNotFound: true,
+        notFoundMessage: "Analysis run not found.",
+      });
+    }
+
+    return mapVerificationReviewRow(data);
   }
 }
 

@@ -9,7 +9,7 @@ All API endpoints live under `src/app/api/` and return uniform JSON envelopes bu
 ### Envelopes & Request IDs
 - **Success (`2xx`):** `{ "ok": true, "data": { ... }, "meta": { "requestId": "<uuid>", "timestamp": "<iso8601>" } }`
 - **Error (`4xx` / `5xx`):** `{ "ok": false, "error": { "code": "<ApiErrorCode>", "message": "<string>", "details": { ... } }, "meta": { "requestId": "<uuid>", "timestamp": "<iso8601>" } }`
-- `x-request-id`: Valid UUID headers are echoed in `meta.requestId`; missing/invalid values are replaced with a newly generated UUID.
+- `x-request-id`: Valid UUID headers are echoed in both `meta.requestId` and the `x-request-id` HTTP response header; missing/invalid values are replaced with a newly generated UUID consistently across success and error responses (including `401`/`503` auth responses).
 - **Request Body Limit:** JSON payloads exceeding `262,144` bytes (256 KB) are rejected with HTTP `413` (`VALIDATION_ERROR`). Malformed JSON returns `400` (`VALIDATION_ERROR`).
 
 ### Authentication & Ownership
@@ -41,7 +41,7 @@ All API endpoints live under `src/app/api/` and return uniform JSON envelopes bu
 #### `GET /api/health`
 - **Auth:** Public (minimal health in production; detailed diagnostics in `development` or when authenticated user has `app_metadata.role === "admin"`).
 - **Query / Body:** None.
-- **Success (`200`):** Minimal public health status, or detailed DB/env report when authorized.
+- **Success (`200`):** Minimal public health status, or detailed DB/env report probing all `10` expected schema tables (`projects`, `requirements`, `requirement_evidence`, `missing_information`, `analysis_runs`, `clarification_questions`, `clarification_responses`, `requirement_briefs`, `checklist_tasks`, `readiness_assessments`) when authorized.
 - **Errors:** `500 INTERNAL_ERROR`.
 
 ---
@@ -89,7 +89,7 @@ All API endpoints live under `src/app/api/` and return uniform JSON envelopes bu
 #### `GET /api/analysis`
 - **Auth:** Required. Read-only (no mutations).
 - **Query:** `projectId` (required UUID), `page`, `limit`.
-- **Ownership:** Verifies caller owns `projectId`; returns `analysis_runs` ordered newest first.
+- **Ownership:** Verifies caller owns `projectId`; returns `analysis_runs` ordered newest first with hydrated `verificationReviews` audit history.
 - **Success (`200`):** `{ analysisRuns: AnalysisRunRecord[], pagination }`
 - **Errors:** `400`, `401`, `404`.
 
@@ -97,17 +97,24 @@ All API endpoints live under `src/app/api/` and return uniform JSON envelopes bu
 - **Auth:** Required.
 - **Body (`runAnalysisRequestSchema`):**
   - `projectId` (required UUID)
-  - `sourceText` (required string, trimmed `20..50000`)
+  - `sourceText` (required string, trimmed `20..50000` — plain text only)
   - `sourceLabel` (optional string `1..140`, default `"Client Input"`)
   - `sourceType` (optional `"transcript" | "document" | "email" | "note" | "clarification"`, default `"document"`)
 - **Behavior:**
   - Verifies project ownership; populates `projects.raw_input_text` only if empty (preserves prior source text).
   - Executes Gemini Pass 1 extraction + deterministic excerpt grounding + Pass 2 verification.
-  - Computes weighted importance scores and `importancePercentage` in TypeScript.
+  - Computes weighted importance scores (`(scope × 0.40) + (timeCost × 0.25) + (dependency × 0.25) + (urgency × 0.10)`) and `importancePercentage` in TypeScript.
   - Atomically persists requirements (`REQ-00N` locked in PostgreSQL, always `approvalStatus: "pending"`), evidence, missing decisions, clarification questions, and project status via `persist_project_analysis` RPC.
   - Records a separate `analysis_runs` row storing `sourceType`, `sourceLabel`, `sourceText`, `verificationReport`, `groundingReport`, and `createdRequirementIds`.
 - **Success (`200`):** `{ analysisRunId: string | null, analysis, verification, grounding, persisted: { requirements, missingInformation, clarificationQuestions }, triggeredBy }`
 - **Errors:** `400`, `401`, `404`, `409`, `413`, `502`, `503`, `504`.
+
+#### `PATCH /api/analysis`
+- **Auth:** Required.
+- **Actions (discriminated union on `action`):**
+  1. **`"accept_missed_requirement"` (`acceptMissedRequirementInputSchema`):** `{ action: "accept_missed_requirement", analysisRunId, findingIndex, importanceFactors?, reason? }` -> independently verifies ownership, stored Pass 2 finding schema, exact case/whitespace/quote-sensitive substring match (`>= 8` trimmed chars) against `analysis_runs.source_text`, and duplicate promotion guards (`409`); promotes via `promote_verification_missed_requirement` RPC as `approvalStatus: "pending"` with exact trimmed evidence and audit review (`201`, `{ requirement, review }`).
+  2. **`"dismiss_verification_finding"` (`dismissVerificationFindingInputSchema`):** `{ action: "dismiss_verification_finding", analysisRunId, findingKind, findingIndex, reason }` (`findingKind`: `"missed_requirement" | "contradiction" | "unsupported_assumption" | "incorrect_interpretation" | "missing_evidence" | "importance_classification_flag"`, `reason` `3..2000` chars) -> validates ownership, finding array/object existence (`404`/`422`), and duplicate review (`409`); inserts immutable dismissal audit record (`200`, `{ review }`).
+- **Errors:** `400`, `401`, `403`, `404`, `409`, `413`, `422`.
 
 ---
 
@@ -222,6 +229,6 @@ All API endpoints live under `src/app/api/` and return uniform JSON envelopes bu
 #### `POST /api/readiness`
 - **Auth:** Required.
 - **Body (`readinessRequestSchema`):** `{ projectId }`.
-- **Behavior:** Evaluates deterministic readiness metrics (`approvedRequirements`, `openMissingInfoCount`, `pendingClarificationReviewCount`, `checklistTaskCount`), inserts a historical snapshot in `readiness_assessments`, and updates `projects.readiness_score`.
+- **Behavior:** Evaluates deterministic readiness metrics (`approvedRequirements`, `openMissingInfoCount`, `pendingClarificationReviewCount`, `checklistTaskCount`) and atomically persists the `readiness_assessments` snapshot + synchronizes `projects.readiness_score` via `record_readiness_assessment` RPC.
 - **Success (`200`):** `{ assessment: ReadinessAssessment }`
 - **Errors:** `400`, `401`, `404`, `413`.

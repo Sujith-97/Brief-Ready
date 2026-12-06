@@ -26,7 +26,7 @@ export async function GET(request: Request, context: RouteContext) {
       );
     }
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const project = await projectService.getProjectById(
@@ -39,7 +39,7 @@ export async function GET(request: Request, context: RouteContext) {
 
     return apiSuccess({ project }, 200, requestId);
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }
 
@@ -64,7 +64,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     );
     if (!bodyResult.ok) return bodyResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const project = await projectService.updateProject(
@@ -74,7 +74,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     );
     return apiSuccess({ project }, 200, requestId);
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }
 
@@ -92,7 +92,7 @@ export async function DELETE(request: Request, context: RouteContext) {
       );
     }
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     await projectService.deleteProject(
@@ -101,6 +101,6 @@ export async function DELETE(request: Request, context: RouteContext) {
     );
     return apiSuccess({ deleted: true, projectId: idCheck.data }, 200, requestId);
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }

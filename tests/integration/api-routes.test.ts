@@ -5,6 +5,7 @@ import { uuidSchema } from "@/lib/validation";
 import { DomainInvariantError } from "@/services";
 import {
   GET as getAnalysisRuns,
+  PATCH as patchAnalysisVerification,
   POST as runAnalysis,
 } from "@/app/api/analysis/route";
 import {
@@ -94,11 +95,14 @@ const {
   mockAnalysisService: {
     runProjectAnalysis: vi.fn(),
     listAnalysisRuns: vi.fn(),
+    acceptMissedRequirement: vi.fn(),
+    dismissVerificationFinding: vi.fn(),
   },
 }));
 
 vi.mock("@/lib/auth/session", () => ({
-  requireAuthenticatedUser: () => mockRequireAuthenticatedUser(),
+  requireAuthenticatedUser: (requestOrId?: Request | string) =>
+    mockRequireAuthenticatedUser(requestOrId),
 }));
 
 vi.mock("@/services", async (importOriginal) => {
@@ -242,6 +246,15 @@ describe("domain API route handlers", () => {
       items: [],
       pagination: { page: 1, limit: 20, total: 0, totalPages: 0, hasMore: false },
     });
+    mockAnalysisService.acceptMissedRequirement.mockResolvedValue({
+      requirement: { id: REQ_UUID, approvalStatus: "pending" },
+      review: { id: VALID_UUID, action: "promoted" },
+    });
+    mockAnalysisService.dismissVerificationFinding.mockResolvedValue({
+      id: VALID_UUID,
+      action: "dismissed",
+      reason: "Confirmed false positive",
+    });
   });
 
   it("returns 400 VALIDATION_ERROR on invalid payloads, impossible due dates, and missing IDs", async () => {
@@ -349,6 +362,68 @@ describe("domain API route handlers", () => {
       data: { analysisRunId: string | null };
     };
     expect(analysisJson.data.analysisRunId).toBe(REQ_UUID);
+
+    const acceptMissedRes = await patchAnalysisVerification(
+      new Request("http://localhost/api/analysis", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-request-id": REQ_ID_HEADER,
+        },
+        body: JSON.stringify({
+          action: "accept_missed_requirement",
+          analysisRunId: VALID_UUID,
+          findingIndex: 0,
+        }),
+      }),
+    );
+    expect(acceptMissedRes.status).toBe(201);
+    expect(acceptMissedRes.headers.get("x-request-id")).toBe(REQ_ID_HEADER);
+
+    const dismissFindingRes = await patchAnalysisVerification(
+      new Request("http://localhost/api/analysis", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "dismiss_verification_finding",
+          analysisRunId: VALID_UUID,
+          findingKind: "contradiction",
+          findingIndex: 0,
+          reason: "Confirmed false positive",
+        }),
+      }),
+    );
+    expect(dismissFindingRes.status).toBe(200);
+
+    const badDismissRes = await patchAnalysisVerification(
+      new Request("http://localhost/api/analysis", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "dismiss_verification_finding",
+          analysisRunId: VALID_UUID,
+          findingKind: "contradiction",
+          findingIndex: 0,
+          reason: "",
+        }),
+      }),
+    );
+    expect(badDismissRes.status).toBe(400);
+
+    const badKindDismissRes = await patchAnalysisVerification(
+      new Request("http://localhost/api/analysis", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "dismiss_verification_finding",
+          analysisRunId: VALID_UUID,
+          findingKind: "invalid_kind",
+          findingIndex: 0,
+          reason: "Valid reason",
+        }),
+      }),
+    );
+    expect(badKindDismissRes.status).toBe(400);
 
     const reqGetRes = await listRequirements(
       new Request(
@@ -746,6 +821,7 @@ describe("domain API route handlers", () => {
         meta: { requestId?: string };
       };
       expect(body.meta.requestId).toBe(REQ_ID_HEADER);
+      expect(res.headers.get("x-request-id")).toBe(REQ_ID_HEADER);
     }
 
     const badIdRes = await getReadiness(
@@ -758,5 +834,22 @@ describe("domain API route handlers", () => {
     };
     expect(badIdBody.meta.requestId).not.toBe("invalid-request-id");
     expect(uuidSchema.safeParse(badIdBody.meta.requestId).success).toBe(true);
+    expect(badIdRes.headers.get("x-request-id")).toBe(badIdBody.meta.requestId);
+
+    // Even when x-request-id is absent and a service throws into the catch block,
+    // requireAuthenticatedUser and handleRouteError must receive and emit the SAME requestId.
+    mockProjectService.listProjectsPage.mockRejectedValueOnce(new Error("boom"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const noHeaderCatchRes = await listProjects(
+      new Request("http://localhost/api/projects"),
+    );
+    const noHeaderCatchBody = (await noHeaderCatchRes.json()) as {
+      meta: { requestId?: string };
+    };
+    const authPassedId = mockRequireAuthenticatedUser.mock.calls.at(-1)?.[0] as string;
+    expect(uuidSchema.safeParse(authPassedId).success).toBe(true);
+    expect(noHeaderCatchRes.status).toBe(500);
+    expect(noHeaderCatchBody.meta.requestId).toBe(authPassedId);
+    expect(noHeaderCatchRes.headers.get("x-request-id")).toBe(authPassedId);
   });
 });

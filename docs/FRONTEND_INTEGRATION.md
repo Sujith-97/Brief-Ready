@@ -9,7 +9,7 @@ This guide describes how frontend pages and hooks should integrate with the Brie
 - **Session Handling:** All `/api/*` endpoints (except minimal `/api/health`) authenticate via **Supabase SSR cookies** (`requireAuthenticatedUser()`). Never pass or trust client-supplied `ownerId` / `userId` values; ownership is derived strictly from the authenticated Supabase session and enforced in PostgreSQL RLS.
 - **401 Handling:** If any endpoint returns `401 UNAUTHORIZED`, redirect or prompt the user to re-authenticate at `/login`.
 - **Supabase Client Separation:** Frontend client components must only use the public anon Supabase client for Auth/UI session management. All domain mutations (`requirements`, `briefs`, `tasks`, `analysis`, `clarifications`, `readiness`) should go through the Next.js `/api/*` Route Handlers so Zod validation, scoring, AI orchestration, and RPC boundaries run server-side.
-- **Request Tracing:** Optionally pass a valid UUID `x-request-id` header per user action; every response echoes `meta.requestId`.
+- **Request Tracing:** Optionally pass a valid UUID `x-request-id` header per user action; every success and error response echoes the ID in both `meta.requestId` and the `x-request-id` response header.
 
 ---
 
@@ -19,8 +19,9 @@ This guide describes how frontend pages and hooks should integrate with the Brie
    - Create the project container first. You may supply initial `rawInputText`, or pass `sourceText` during analysis.
 2. **Ingest & Analyze Source Material (`POST /api/analysis`, `GET /api/analysis`)**
    - Submit client notes, meeting transcripts, or emails (`sourceText` 20..50,000 chars, `sourceLabel`, `sourceType`).
-   - Save and render `persisted.requirements`, `persisted.missingInformation`, `persisted.clarificationQuestions`, plus `verification` findings (`missedRequirements`, `contradictions`, `unsupportedAssumptions`, `missingEvidence`) and `grounding` warnings (`downgradedRequirementTempKeys`).
-   - Subsequent analyses on new transcripts/emails preserve prior runs cleanly in `GET /api/analysis?projectId=...`.
+   - Save and render `persisted.requirements`, `persisted.missingInformation`, `persisted.clarificationQuestions`, plus `verification` findings (`missedRequirements`, `contradictions`, `unsupportedAssumptions`, `missingEvidence`, `importanceClassificationFlags`) and `grounding` warnings (`downgradedRequirementTempKeys`).
+   - Subsequent analyses on new transcripts/emails preserve prior runs cleanly in `GET /api/analysis?projectId=...` (including `verificationReviews` audit history).
+   - To review Pass 2 findings explicitly, call `PATCH /api/analysis` with `action: "accept_missed_requirement"` (promotes exact-grounded missed requirements as `approvalStatus: "pending"`) or `action: "dismiss_verification_finding"` (records an immutable dismissal reason).
 3. **Human Requirement Review & Editing (`GET /api/requirements`, `PATCH /api/requirements`)**
    - Render `importance.weightedScore` (`0–10`), `importance.importancePercentage` (`0–100`), and `importance.priorityBand` (`low | medium | high | critical`).
    - **Rule:** AI `"confirmed"` does **not** mean approved. Explicitly gate brief finalization and checklist tasks behind developer `approvalStatus === "approved"`.
@@ -132,6 +133,7 @@ GET /api/brief?projectId=11111111-1111-4111-8111-111111111111&version=1
 ## 4. Known Limitations & Operational Notes
 
 - **Single-Owner Authorization Model:** All tables enforce strict `owner_id = auth.uid()` isolation. Multi-member team workspaces or distinct reviewer/stakeholder accounts on a single project are not part of this milestone.
-- **Database Migration Prerequisite:** Before hitting live Supabase Cloud from the frontend, apply all six SQL files under `supabase/migrations/` (`20261205000001` through `20261206000005`) in order.
+- **Database Migration Prerequisite:** Before hitting live Supabase Cloud from the frontend, apply all eight SQL files under `supabase/migrations/` (`20261205000001` through `20261206000008`) in exact chronological order. (Note: `docs/supabase-cloud-deployment.sql` only bundles `000001`–`000005`; `000006`–`000008` must also be applied.)
 - **AI Provider Availability:** `/api/analysis` requires `GEMINI_API_KEY` on the server; missing config yields `503 CONFIGURATION_ERROR` and provider failures/timeouts yield `502`/`504`.
-- **Payload Cap:** Request bodies over `256 KB` (`262,144` bytes) return `413`. Split large client transcripts across multiple `/api/analysis` calls—`analysis_runs` preserves each batch separately.
+- **Payload & Input Scope:** Request bodies over `256 KB` (`262,144` bytes) return `413`. Source submissions accept plain text only (`20..50,000` chars); PDF, DOCX, audio, and image parsing are not implemented. Split large client transcripts across multiple `/api/analysis` calls—`analysis_runs` preserves each batch separately.
+- **Endpoint Scope Notes:** `GET /api/clarifications` requires `projectId` (no cross-project listing endpoint); individual requirement/evidence/missing-info/brief delete endpoints, custom brief section creation/reordering, brief PDF/Markdown export, and API rate limiting are not yet implemented.

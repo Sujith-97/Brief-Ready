@@ -11,6 +11,8 @@ import type {
   RequirementCategory,
   RequirementClassification,
   SourceType,
+  VerificationFindingKind,
+  VerificationReviewAction,
 } from "./enums";
 import type { BriefSectionData, ReadinessReason } from "./domain";
 
@@ -194,6 +196,38 @@ export interface Database {
         };
         Update: Partial<
           Database["public"]["Tables"]["analysis_runs"]["Insert"]
+        >;
+        Relationships: [];
+      };
+      verification_finding_reviews: {
+        Row: {
+          id: string;
+          analysis_run_id: string;
+          project_id: string;
+          owner_id: string;
+          finding_kind: VerificationFindingKind;
+          finding_index: number;
+          action: VerificationReviewAction;
+          promoted_requirement_id: string | null;
+          reason: string | null;
+          reviewed_by: string;
+          reviewed_at: string;
+        };
+        Insert: {
+          id?: string;
+          analysis_run_id: string;
+          project_id: string;
+          owner_id: string;
+          finding_kind: VerificationFindingKind;
+          finding_index: number;
+          action: VerificationReviewAction;
+          promoted_requirement_id?: string | null;
+          reason?: string | null;
+          reviewed_by: string;
+          reviewed_at?: string;
+        };
+        Update: Partial<
+          Database["public"]["Tables"]["verification_finding_reviews"]["Insert"]
         >;
         Relationships: [];
       };
@@ -415,6 +449,30 @@ export interface Database {
           p_unresolved_missing_info_ids: string[];
         };
         Returns: Database["public"]["Tables"]["requirement_briefs"]["Row"][];
+      };
+      record_readiness_assessment: {
+        Args: {
+          p_project_id: string;
+          p_score: number;
+          p_status: string;
+          p_is_brief_ready: boolean;
+          p_reasons: Json;
+          p_assessed_at?: string;
+        };
+        Returns: Database["public"]["Tables"]["readiness_assessments"]["Row"][];
+      };
+      promote_verification_missed_requirement: {
+        Args: {
+          p_analysis_run_id: string;
+          p_finding_index: number;
+          p_scope_impact?: number;
+          p_time_cost_impact?: number;
+          p_dependency_impact?: number;
+          p_urgency?: number;
+          p_weighted_importance_score?: number;
+          p_reason?: string | null;
+        };
+        Returns: Json;
       };
     };
   };

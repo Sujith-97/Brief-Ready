@@ -95,14 +95,7 @@ export class SupabaseReadinessService implements ReadinessService {
     projectId: string,
   ): Promise<ReadinessAssessment> {
     const assessment = await this.computeAssessment(ctx, projectId);
-
-    await Promise.all([
-      this.readinessRepo.createSnapshot({ userId: ctx.userId }, assessment),
-      this.projRepo.update({ userId: ctx.userId }, projectId, {
-        readinessScore: assessment.score,
-      }),
-    ]);
-
+    await this.readinessRepo.createSnapshot({ userId: ctx.userId }, assessment);
     return assessment;
   }
 

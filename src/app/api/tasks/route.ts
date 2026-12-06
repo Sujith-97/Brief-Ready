@@ -56,7 +56,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const { status, priority, requirementId, page, limit } = filterResult.data;
@@ -73,7 +73,7 @@ export async function GET(request: Request) {
       requestId,
     );
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }
 
@@ -88,7 +88,7 @@ export async function POST(request: Request) {
     );
     if (!bodyResult.ok) return bodyResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     if (bodyResult.data.action === "generate_from_approved") {
@@ -105,7 +105,7 @@ export async function POST(request: Request) {
     );
     return apiSuccess({ task }, 201, requestId);
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }
 
@@ -120,7 +120,7 @@ export async function PATCH(request: Request) {
     );
     if (!bodyResult.ok) return bodyResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const task = await checklistService.updateTask(
@@ -129,7 +129,7 @@ export async function PATCH(request: Request) {
     );
     return apiSuccess({ task }, 200, requestId);
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }
 
@@ -147,7 +147,7 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     await checklistService.deleteTask(
@@ -160,6 +160,6 @@ export async function DELETE(request: Request) {
       requestId,
     );
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }

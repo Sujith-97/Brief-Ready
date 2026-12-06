@@ -1,6 +1,6 @@
 import "server-only";
 
-import { NotFoundError } from "@/backend/errors";
+import { ConflictError, NotFoundError } from "@/backend/errors";
 import {
   analysisRepository,
   clarificationRepository,
@@ -17,21 +17,49 @@ import {
   type RequirementRepository,
 } from "@/backend/repositories";
 import { calculateImportanceScore } from "@/lib/scoring/importance";
-import type { RunAnalysisRequest } from "@/lib/validation";
+import {
+  aiMissedRequirementSchema,
+  isExactExcerptInSource,
+  normalizeTextForGrounding,
+  type AcceptMissedRequirementInput,
+  type DismissVerificationFindingInput,
+  type RunAnalysisRequest,
+} from "@/lib/validation";
 import type {
   AiExtractedRequirement,
   AnalysisRunRecord,
+  ImportanceFactorScores,
   Json,
+  VerificationFindingKind,
+  VerificationFindingReview,
 } from "@/types";
 import { requirementExtractionService } from "./ai/extraction.service";
 import { analysisVerificationService } from "./ai/verification.service";
-import type {
-  AnalysisService,
-  AnalysisVerificationService,
-  RequirementExtractionService,
-  RunProjectAnalysisResult,
-  ServiceContext,
+import {
+  DomainInvariantError,
+  type AcceptMissedRequirementResult,
+  type AnalysisService,
+  type AnalysisVerificationService,
+  type RequirementExtractionService,
+  type RunProjectAnalysisResult,
+  type ServiceContext,
 } from "./types";
+
+const DEFAULT_MISSED_REQUIREMENT_FACTORS: ImportanceFactorScores = {
+  scopeImpact: 5,
+  timeCostImpact: 5,
+  dependencyImpact: 5,
+  urgency: 5,
+};
+
+const FINDING_KIND_TO_REPORT_KEY: Record<VerificationFindingKind, string> = {
+  missed_requirement: "missedRequirements",
+  contradiction: "contradictions",
+  unsupported_assumption: "unsupportedAssumptions",
+  incorrect_interpretation: "incorrectInterpretations",
+  missing_evidence: "missingEvidence",
+  importance_classification_flag: "importanceClassificationFlags",
+};
 
 function computeNextRequirementNumber(existingCodes: string[]): number {
   let maxNumber = 0;
@@ -284,6 +312,179 @@ export class SupabaseAnalysisService implements AnalysisService {
       { userId: ctx.userId },
       projectId,
       pagination,
+    );
+  }
+
+  async acceptMissedRequirement(
+    ctx: ServiceContext,
+    input: AcceptMissedRequirementInput,
+  ): Promise<AcceptMissedRequirementResult> {
+    if (
+      typeof this.analysisRepo.getAnalysisRunById !== "function" ||
+      typeof this.analysisRepo.promoteMissedRequirement !== "function"
+    ) {
+      throw new NotFoundError("Analysis verification review is unavailable.");
+    }
+
+    const run = await this.analysisRepo.getAnalysisRunById(
+      { userId: ctx.userId },
+      input.analysisRunId,
+    );
+    if (!run) {
+      throw new NotFoundError("Analysis run not found.");
+    }
+
+    const project = await this.projRepo.getById(
+      { userId: ctx.userId },
+      run.projectId,
+    );
+    if (!project) {
+      throw new NotFoundError("Project not found.");
+    }
+
+    const rawMissedList = run.verificationReport?.missedRequirements;
+    if (
+      !Array.isArray(rawMissedList) ||
+      input.findingIndex < 0 ||
+      input.findingIndex >= rawMissedList.length
+    ) {
+      throw new NotFoundError("Missed requirement finding was not found.");
+    }
+
+    const parsedMissed = aiMissedRequirementSchema.safeParse(
+      rawMissedList[input.findingIndex],
+    );
+    if (!parsedMissed.success) {
+      throw new DomainInvariantError(
+        "Stored verification missed requirement entry failed schema validation and cannot be promoted.",
+      );
+    }
+
+    if (typeof this.analysisRepo.getVerificationReview === "function") {
+      const existingReview = await this.analysisRepo.getVerificationReview(
+        { userId: ctx.userId },
+        run.id,
+        "missed_requirement",
+        input.findingIndex,
+      );
+      if (existingReview) {
+        throw new ConflictError(
+          `This missed requirement finding has already been ${existingReview.action}.`,
+        );
+      }
+    }
+
+    const missed = parsedMissed.data;
+    if (!isExactExcerptInSource(missed.evidenceExcerpt, run.sourceText)) {
+      throw new DomainInvariantError(
+        "Cannot promote missed requirement: evidence excerpt must match the stored source text as an exact substring (at least 8 trimmed characters).",
+      );
+    }
+
+    const existingRequirements = await this.reqRepo.listAllByProject(
+      { userId: ctx.userId },
+      run.projectId,
+    );
+    const normalizedCandidateTitle = normalizeTextForGrounding(missed.title);
+    const duplicateExisting = existingRequirements.some(
+      (req) => normalizeTextForGrounding(req.title) === normalizedCandidateTitle,
+    );
+    if (duplicateExisting) {
+      throw new ConflictError(
+        "A requirement with this title already exists in the project.",
+      );
+    }
+
+    const factors = input.importanceFactors ?? DEFAULT_MISSED_REQUIREMENT_FACTORS;
+    const weightedScore = calculateImportanceScore(factors);
+
+    return this.analysisRepo.promoteMissedRequirement(
+      { userId: ctx.userId },
+      {
+        analysisRunId: run.id,
+        findingIndex: input.findingIndex,
+        scopeImpact: factors.scopeImpact,
+        timeCostImpact: factors.timeCostImpact,
+        dependencyImpact: factors.dependencyImpact,
+        urgency: factors.urgency,
+        weightedImportanceScore: weightedScore,
+        reason: input.reason ?? null,
+      },
+    );
+  }
+
+  async dismissVerificationFinding(
+    ctx: ServiceContext,
+    input: DismissVerificationFindingInput,
+  ): Promise<VerificationFindingReview> {
+    if (
+      typeof this.analysisRepo.getAnalysisRunById !== "function" ||
+      typeof this.analysisRepo.dismissVerificationFinding !== "function"
+    ) {
+      throw new NotFoundError("Analysis verification review is unavailable.");
+    }
+
+    const run = await this.analysisRepo.getAnalysisRunById(
+      { userId: ctx.userId },
+      input.analysisRunId,
+    );
+    if (!run) {
+      throw new NotFoundError("Analysis run not found.");
+    }
+
+    const project = await this.projRepo.getById(
+      { userId: ctx.userId },
+      run.projectId,
+    );
+    if (!project) {
+      throw new NotFoundError("Project not found.");
+    }
+
+    const reportKey = FINDING_KIND_TO_REPORT_KEY[input.findingKind];
+    const findingList = run.verificationReport?.[reportKey];
+    if (
+      !Array.isArray(findingList) ||
+      input.findingIndex < 0 ||
+      input.findingIndex >= findingList.length
+    ) {
+      throw new NotFoundError("Verification finding was not found.");
+    }
+
+    const findingItem = findingList[input.findingIndex];
+    if (
+      typeof findingItem !== "object" ||
+      findingItem === null ||
+      Array.isArray(findingItem) ||
+      Object.keys(findingItem).length === 0
+    ) {
+      throw new DomainInvariantError(
+        "Stored verification finding entry is not a valid object and cannot be dismissed.",
+      );
+    }
+
+    if (typeof this.analysisRepo.getVerificationReview === "function") {
+      const existingReview = await this.analysisRepo.getVerificationReview(
+        { userId: ctx.userId },
+        run.id,
+        input.findingKind,
+        input.findingIndex,
+      );
+      if (existingReview) {
+        throw new ConflictError(
+          `This verification finding has already been ${existingReview.action}.`,
+        );
+      }
+    }
+
+    return this.analysisRepo.dismissVerificationFinding(
+      { userId: ctx.userId },
+      {
+        analysisRunId: run.id,
+        projectId: run.projectId,
+        findingKind: input.findingKind,
+        findingIndex: input.findingIndex,
+        reason: input.reason.trim(),
+      },
     );
   }
 }

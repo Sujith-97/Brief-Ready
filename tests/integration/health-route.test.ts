@@ -135,7 +135,7 @@ describe("GET /api/health", () => {
     expect(body.data.env.supabasePublicConfigured).toBe(true);
     expect(body.data.database).toEqual({
       status: "reachable",
-      checkedTables: 9,
+      checkedTables: 10,
       missingTables: [],
     });
     expect(body.meta.requestId).toBe(validId);
@@ -144,10 +144,13 @@ describe("GET /api/health", () => {
   it("distinguishes missing tables from permission errors, network failures, and other DB errors in development", async () => {
     vi.stubEnv("NODE_ENV", "development");
 
-    // 1. Partial missing tables (PGRST205 / 42P01 on 2 of 9 tables) -> migration_pending
+    // 1. Partial missing tables (PGRST205 / 42P01 on 3 of 10 tables) -> migration_pending
     mockCreateSupabaseAdminClient.mockReturnValue(
       buildMockSupabaseClient(async (table) => {
         if (table === "requirements") {
+          return { error: { code: "PGRST205", message: "Could not find the table" } };
+        }
+        if (table === "analysis_runs") {
           return { error: { code: "PGRST205", message: "Could not find the table" } };
         }
         if (table === "checklist_tasks") {
@@ -165,9 +168,10 @@ describe("GET /api/health", () => {
     };
     expect(body.data.status).toBe("degraded");
     expect(body.data.database.status).toBe("migration_pending");
-    expect(body.data.database.checkedTables).toBe(9);
+    expect(body.data.database.checkedTables).toBe(10);
     expect(body.data.database.missingTables).toEqual([
       "requirements",
+      "analysis_runs",
       "checklist_tasks",
     ]);
 

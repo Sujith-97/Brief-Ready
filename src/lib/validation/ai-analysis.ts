@@ -1,8 +1,9 @@
 import { z } from "zod";
-import type {
-  AiAnalysisStructuredOutput,
-  AiExtractedRequirement,
-  GroundedAnalysisResult,
+import {
+  VERIFICATION_FINDING_KINDS,
+  type AiAnalysisStructuredOutput,
+  type AiExtractedRequirement,
+  type GroundedAnalysisResult,
 } from "@/types";
 import {
   importanceFactorScoresSchema,
@@ -110,18 +111,18 @@ const verificationIssueSchema = z.object({
   detail: nonEmptyStringSchema.max(2000),
 });
 
+export const aiMissedRequirementSchema = z.object({
+  title: nonEmptyStringSchema.max(200),
+  description: nonEmptyStringSchema.max(4000),
+  category: requirementCategorySchema,
+  suggestedClassification: requirementClassificationSchema,
+  evidenceExcerpt: nonEmptyStringSchema.max(2000),
+  reason: nonEmptyStringSchema.max(1000),
+});
+
 export const aiVerificationReportSchema = z.object({
   verificationSummary: nonEmptyStringSchema.max(3000),
-  missedRequirements: z.array(
-    z.object({
-      title: nonEmptyStringSchema.max(200),
-      description: nonEmptyStringSchema.max(4000),
-      category: requirementCategorySchema,
-      suggestedClassification: requirementClassificationSchema,
-      evidenceExcerpt: nonEmptyStringSchema.max(2000),
-      reason: nonEmptyStringSchema.max(1000),
-    }),
-  ),
+  missedRequirements: z.array(aiMissedRequirementSchema),
   contradictions: z.array(verificationIssueSchema),
   unsupportedAssumptions: z.array(verificationIssueSchema),
   incorrectInterpretations: z.array(verificationIssueSchema),
@@ -162,6 +163,27 @@ export function isExcerptGroundedInSource(
   }
 
   return normalizedSource.includes(normalizedExcerpt);
+}
+
+/**
+ * Exact substring verification used when promoting Pass 2 missed requirements.
+ * Trims only leading/trailing whitespace and requires an exact case-, whitespace-,
+ * and quote-sensitive match of at least 8 characters against stored `sourceText`.
+ */
+export function isExactExcerptInSource(
+  excerpt: string,
+  sourceText: string | null | undefined,
+): boolean {
+  if (typeof sourceText !== "string" || sourceText.trim().length === 0) {
+    return false;
+  }
+
+  const trimmedExcerpt = excerpt.trim();
+  if (trimmedExcerpt.length < 8) {
+    return false;
+  }
+
+  return sourceText.includes(trimmedExcerpt);
 }
 
 /**
@@ -303,4 +325,30 @@ export function validateAndGroundAiAnalysis(
   };
 }
 
+export const verificationFindingKindSchema = z.enum(
+  VERIFICATION_FINDING_KINDS,
+);
+
+export const acceptMissedRequirementInputSchema = z.object({
+  analysisRunId: uuidSchema,
+  findingIndex: z.number().int().min(0).max(500),
+  importanceFactors: importanceFactorScoresSchema.optional(),
+  reason: z.string().trim().max(2000).nullable().optional(),
+});
+
+export const dismissVerificationFindingInputSchema = z.object({
+  analysisRunId: uuidSchema,
+  findingKind: verificationFindingKindSchema,
+  findingIndex: z.number().int().min(0).max(500),
+  reason: nonEmptyStringSchema
+    .min(3, "Provide a brief reason for dismissing this verification finding.")
+    .max(2000),
+});
+
 export type RunAnalysisRequest = z.infer<typeof runAnalysisRequestSchema>;
+export type AcceptMissedRequirementInput = z.infer<
+  typeof acceptMissedRequirementInputSchema
+>;
+export type DismissVerificationFindingInput = z.infer<
+  typeof dismissVerificationFindingInputSchema
+>;

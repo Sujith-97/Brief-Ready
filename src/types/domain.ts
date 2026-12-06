@@ -15,6 +15,8 @@ import type {
   RequirementCategory,
   RequirementClassification,
   SourceType,
+  VerificationFindingKind,
+  VerificationReviewAction,
 } from "./enums";
 
 export interface Project {
@@ -96,6 +98,19 @@ export interface MissingInformation {
   updatedAt: string;
 }
 
+export interface VerificationFindingReview {
+  id: string;
+  analysisRunId: string;
+  projectId: string;
+  findingKind: VerificationFindingKind;
+  findingIndex: number;
+  action: VerificationReviewAction;
+  promotedRequirementId: string | null;
+  reason: string | null;
+  reviewedBy: string;
+  reviewedAt: string;
+}
+
 export interface AnalysisRunRecord {
   id: string;
   projectId: string;
@@ -106,6 +121,7 @@ export interface AnalysisRunRecord {
   verificationReport: Record<string, unknown>;
   groundingReport: Record<string, unknown>;
   createdRequirementIds: string[];
+  verificationReviews?: VerificationFindingReview[];
   createdAt: string;
 }
 

@@ -491,7 +491,57 @@ describe("Version 0.1 backend foundation", () => {
         };
         expect(queryResult.response.status).toBe(400);
         expect(uuidSchema.safeParse(json.meta.requestId).success).toBe(true);
+        expect(queryResult.response.headers.get("x-request-id")).toBe(
+          json.meta.requestId,
+        );
       }
+    });
+
+    it("preserves requestId and x-request-id header in requireAuthenticatedUser on 401 and 503", async () => {
+      vi.resetModules();
+      const createServerClientMock = vi.fn().mockResolvedValue(null);
+      vi.doMock("@/lib/supabase/server", () => ({
+        createSupabaseServerClient: () => createServerClientMock(),
+      }));
+
+      const { requireAuthenticatedUser } = await import("@/lib/auth/session");
+
+      const unconfigured = await requireAuthenticatedUser(VALID_REQUEST_ID);
+      expect(unconfigured.ok).toBe(false);
+      if (!unconfigured.ok) {
+        const json = (await unconfigured.response.json()) as {
+          meta: { requestId?: string };
+          error: { code: string };
+        };
+        expect(unconfigured.response.status).toBe(503);
+        expect(json.error.code).toBe("CONFIGURATION_ERROR");
+        expect(json.meta.requestId).toBe(VALID_REQUEST_ID);
+        expect(unconfigured.response.headers.get("x-request-id")).toBe(
+          VALID_REQUEST_ID,
+        );
+      }
+
+      createServerClientMock.mockResolvedValueOnce({
+        auth: {
+          getUser: async () => ({ data: { user: null }, error: null }),
+        },
+      });
+      const unauthorized = await requireAuthenticatedUser(VALID_REQUEST_ID);
+      expect(unauthorized.ok).toBe(false);
+      if (!unauthorized.ok) {
+        const json = (await unauthorized.response.json()) as {
+          meta: { requestId?: string };
+          error: { code: string };
+        };
+        expect(unauthorized.response.status).toBe(401);
+        expect(json.error.code).toBe("UNAUTHORIZED");
+        expect(json.meta.requestId).toBe(VALID_REQUEST_ID);
+        expect(unauthorized.response.headers.get("x-request-id")).toBe(
+          VALID_REQUEST_ID,
+        );
+      }
+
+      vi.doUnmock("@/lib/supabase/server");
     });
   });
 });

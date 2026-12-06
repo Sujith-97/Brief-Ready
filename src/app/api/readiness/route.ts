@@ -32,7 +32,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const { page, limit } = pageResult.data;
@@ -58,7 +58,7 @@ export async function GET(request: Request) {
       requestId,
     );
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }
 
@@ -73,7 +73,7 @@ export async function POST(request: Request) {
     );
     if (!bodyResult.ok) return bodyResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const assessment = await readinessService.assessProject(
@@ -82,6 +82,6 @@ export async function POST(request: Request) {
     );
     return apiSuccess({ assessment }, 200, requestId);
   } catch (error) {
-    return handleRouteError(error, request);
+    return handleRouteError(error, requestId);
   }
 }

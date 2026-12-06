@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   ConflictError,
+  ForbiddenError,
   NotFoundError,
   UnprocessableEntityError,
+  ValidationError,
 } from "@/backend/errors";
 import { SupabaseAnalysisRepository } from "@/backend/repositories/analysis.repo";
 import { SupabaseBriefRepository } from "@/backend/repositories/brief.repo";
@@ -394,47 +396,68 @@ describe("domain repositories (clarifications, briefs, checklist, readiness, ato
     ).rejects.toBeInstanceOf(NotFoundError);
   });
 
-  it("readinessRepository persists snapshots and maps numeric scores", async () => {
+  it("readinessRepository persists snapshots atomically via RPC and maps errors on rollback", async () => {
     const repo = new SupabaseReadinessRepository();
 
-    const { client } = createMockDb((entry) => {
+    const { client, logs } = createMockDb((entry) => {
       if (entry.table === "projects") return { data: { id: PROJECT_ID }, error: null };
-      return {
-        data: {
-          id: "snap-1",
-          project_id: PROJECT_ID,
-          owner_id: USER_ID,
-          score: "85.00",
-          status: "partially_ready",
-          is_brief_ready: false,
-          reasons: [],
-          assessed_at: "2026-12-06T00:00:00Z",
-        },
-        error: null,
-      };
+      if (entry.rpcFn === "record_readiness_assessment") {
+        return {
+          data: {
+            id: "snap-1",
+            project_id: PROJECT_ID,
+            owner_id: USER_ID,
+            score: "85.00",
+            status: "partially_ready",
+            is_brief_ready: false,
+            reasons: [],
+            assessed_at: "2026-12-06T00:00:00Z",
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
     });
 
-    const snap = await repo.createSnapshot(
-      { userId: USER_ID, client },
-      {
-        projectId: PROJECT_ID,
-        score: 85,
-        status: "partially_ready",
-        isBriefReady: false,
-        metrics: {
-          totalRequirements: 1,
-          confirmedRequirements: 1,
-          unclearRequirements: 0,
-          approvedRequirements: 1,
-          openMissingInfoCount: 0,
-          pendingClarificationReviewCount: 0,
-          checklistTaskCount: 0,
-        },
-        reasons: [],
-        assessedAt: "2026-12-06T00:00:00Z",
+    const sampleAssessment = {
+      projectId: PROJECT_ID,
+      score: 85,
+      status: "partially_ready" as const,
+      isBriefReady: false,
+      metrics: {
+        totalRequirements: 1,
+        confirmedRequirements: 1,
+        unclearRequirements: 0,
+        approvedRequirements: 1,
+        openMissingInfoCount: 0,
+        pendingClarificationReviewCount: 0,
+        checklistTaskCount: 0,
       },
-    );
+      reasons: [],
+      assessedAt: "2026-12-06T00:00:00Z",
+    };
+
+    const snap = await repo.createSnapshot({ userId: USER_ID, client }, sampleAssessment);
     expect(snap.score).toBe(85);
+    expect(logs[1]?.action).toBe("rpc");
+    expect(logs[1]?.rpcFn).toBe("record_readiness_assessment");
+    expect(logs[1]?.payload).toMatchObject({
+      p_project_id: PROJECT_ID,
+      p_score: 85,
+      p_status: "partially_ready",
+      p_is_brief_ready: false,
+    });
+
+    const { client: failClient } = createMockDb((entry) => {
+      if (entry.table === "projects") return { data: { id: PROJECT_ID }, error: null };
+      return {
+        data: null,
+        error: { code: "23514", message: "check constraint violated" },
+      };
+    });
+    await expect(
+      repo.createSnapshot({ userId: USER_ID, client: failClient }, sampleAssessment),
+    ).rejects.toBeInstanceOf(UnprocessableEntityError);
 
     const { client: historyClient, logs: historyLogs } = createMockDb(() => ({
       data: [
@@ -519,5 +542,199 @@ describe("domain repositories (clarifications, briefs, checklist, readiness, ato
       missingInfoIds: [GAP_ID],
       clarificationQuestionIds: [Q_ID],
     });
+  });
+
+  it("analysisRepository promotes grounded missed requirements via RPC, hydrates reviews, and prevents duplicates", async () => {
+    const repo = new SupabaseAnalysisRepository();
+    const RUN_ID = "88888888-8888-4888-8888-888888888888";
+    const REVIEW_ID = "99999999-9999-4999-8999-999999999999";
+
+    const { client, logs } = createMockDb((entry) => {
+      if (entry.rpcFn === "promote_verification_missed_requirement") {
+        return {
+          data: { requirementId: REQ_ID, reviewId: REVIEW_ID, code: "REQ-002" },
+          error: null,
+        };
+      }
+      if (entry.table === "requirements") {
+        return {
+          data: {
+            id: REQ_ID,
+            project_id: PROJECT_ID,
+            owner_id: USER_ID,
+            code: "REQ-002",
+            title: "Retain audit logs for 90 days",
+            description: "Audit retention requirement",
+            category: "non_functional",
+            classification: "confirmed",
+            approval_status: "pending",
+            scope_impact: 5,
+            time_cost_impact: 5,
+            dependency_impact: 5,
+            urgency: 5,
+            weighted_importance_score: 5,
+            importance_rationale: "Explicitly stated in source",
+            reviewer_notes: null,
+            approved_by: null,
+            approved_at: null,
+            created_at: "2026-12-06T00:00:00Z",
+            updated_at: "2026-12-06T00:00:00Z",
+          },
+          error: null,
+        };
+      }
+      if (entry.table === "requirement_evidence") {
+        return {
+          data: [
+            {
+              id: "ev-1",
+              requirement_id: REQ_ID,
+              project_id: PROJECT_ID,
+              owner_id: USER_ID,
+              source_type: "transcript",
+              source_label: "Kickoff",
+              excerpt: "Audit logs must retain 90 days.",
+              location_hint: null,
+              confidence_note: "Promoted",
+              created_at: "2026-12-06T00:00:00Z",
+            },
+          ],
+          error: null,
+        };
+      }
+      if (entry.table === "clarification_questions") {
+        return { data: [], error: null };
+      }
+      if (entry.table === "verification_finding_reviews" && entry.action === "select") {
+        return {
+          data: {
+            id: REVIEW_ID,
+            analysis_run_id: RUN_ID,
+            project_id: PROJECT_ID,
+            owner_id: USER_ID,
+            finding_kind: "missed_requirement",
+            finding_index: 0,
+            action: "promoted",
+            promoted_requirement_id: REQ_ID,
+            reason: "Confirmed valid",
+            reviewed_by: USER_ID,
+            reviewed_at: "2026-12-06T01:00:00Z",
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    const promoted = await repo.promoteMissedRequirement(
+      { userId: USER_ID, client },
+      {
+        analysisRunId: RUN_ID,
+        findingIndex: 0,
+        scopeImpact: 5,
+        timeCostImpact: 5,
+        dependencyImpact: 5,
+        urgency: 5,
+        weightedImportanceScore: 5,
+        reason: "Confirmed valid",
+      },
+    );
+
+    expect(logs[0]?.rpcFn).toBe("promote_verification_missed_requirement");
+    expect(logs[0]?.payload).toEqual({
+      p_analysis_run_id: RUN_ID,
+      p_finding_index: 0,
+      p_scope_impact: 5,
+      p_time_cost_impact: 5,
+      p_dependency_impact: 5,
+      p_urgency: 5,
+      p_weighted_importance_score: 5,
+      p_reason: "Confirmed valid",
+    });
+    expect(promoted.requirement.approvalStatus).toBe("pending");
+    expect(promoted.review.action).toBe("promoted");
+    expect(promoted.review.promotedRequirementId).toBe(REQ_ID);
+
+    const promotePayload = {
+      analysisRunId: RUN_ID,
+      findingIndex: 99,
+      scopeImpact: 5,
+      timeCostImpact: 5,
+      dependencyImpact: 5,
+      urgency: 5,
+      weightedImportanceScore: 5,
+    };
+
+    const { client: badIdxClient } = createMockDb(() => ({
+      data: null,
+      error: { code: "22023", message: "Requested missed requirement finding index 99 does not exist." },
+    }));
+    await expect(
+      repo.promoteMissedRequirement({ userId: USER_ID, client: badIdxClient }, promotePayload),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    const { client: ungroundedClient } = createMockDb(() => ({
+      data: null,
+      error: { code: "P0001", message: "Missed requirement evidence excerpt is not grounded verbatim." },
+    }));
+    await expect(
+      repo.promoteMissedRequirement({ userId: USER_ID, client: ungroundedClient }, promotePayload),
+    ).rejects.toBeInstanceOf(UnprocessableEntityError);
+
+    const { client: crossUserClient } = createMockDb(() => ({
+      data: null,
+      error: { code: "42501", message: "Analysis run not found or access denied." },
+    }));
+    await expect(
+      repo.promoteMissedRequirement({ userId: USER_ID, client: crossUserClient }, promotePayload),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    const { client: dupPromoClient } = createMockDb(() => ({
+      data: null,
+      error: { code: "23505", message: "This missed requirement finding has already been promoted." },
+    }));
+    await expect(
+      repo.promoteMissedRequirement({ userId: USER_ID, client: dupPromoClient }, promotePayload),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    const { client: dupClient } = createMockDb((entry) => {
+      if (entry.table === "projects") return { data: { id: PROJECT_ID }, error: null };
+      return { data: null, error: { code: "23505", message: "duplicate key" } };
+    });
+
+    await expect(
+      repo.dismissVerificationFinding(
+        { userId: USER_ID, client: dupClient },
+        {
+          analysisRunId: RUN_ID,
+          projectId: PROJECT_ID,
+          findingKind: "contradiction",
+          findingIndex: 0,
+          reason: "False positive",
+        },
+      ),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    // Maps RLS 42501 policy failure on dismissal (cross-user, invalid kind/index/object, missing reason) to ForbiddenError
+    const { client: rlsBlockedClient } = createMockDb((entry) => {
+      if (entry.table === "projects") return { data: { id: PROJECT_ID }, error: null };
+      return {
+        data: null,
+        error: { code: "42501", message: "new row violates row-level security policy" },
+      };
+    });
+
+    await expect(
+      repo.dismissVerificationFinding(
+        { userId: USER_ID, client: rlsBlockedClient },
+        {
+          analysisRunId: RUN_ID,
+          projectId: PROJECT_ID,
+          findingKind: "contradiction",
+          findingIndex: 99,
+          reason: "Invalid target",
+        },
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
   });
 });

@@ -2,6 +2,7 @@ import "server-only";
 
 import type {
   Database,
+  Json,
   ReadinessAssessment,
   ReadinessReason,
   ReadinessStatus,
@@ -133,15 +134,13 @@ export class SupabaseReadinessRepository implements ReadinessRepository {
     await assertProjectOwned(client, ctx.userId, assessment.projectId);
 
     const { data, error } = await client
-      .from("readiness_assessments")
-      .insert({
-        project_id: assessment.projectId,
-        owner_id: ctx.userId,
-        score: assessment.score,
-        status: assessment.status,
-        is_brief_ready: assessment.isBriefReady,
-        reasons: assessment.reasons,
-        assessed_at: assessment.assessedAt,
+      .rpc("record_readiness_assessment", {
+        p_project_id: assessment.projectId,
+        p_score: assessment.score,
+        p_status: assessment.status,
+        p_is_brief_ready: assessment.isBriefReady,
+        p_reasons: assessment.reasons as unknown as Json,
+        p_assessed_at: assessment.assessedAt,
       })
       .select(READINESS_COLUMNS)
       .single();

@@ -1032,3 +1032,96 @@ describe("Mocked repository tests — Requirement security boundary RPC error pr
     ).rejects.toBeInstanceOf(ValidationError);
   });
 });
+
+describe("Static SQL security tests — Migrations 000006 & 000007 hardening", () => {
+  it("000006 uses pg_catalog.now() for timestamptz, locks projects FOR UPDATE, and runs atomically without error swallowing", () => {
+    const sql = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/20261206000006_atomic_readiness_persistence.sql"),
+      "utf8",
+    );
+    const normalized = stripSqlLineComments(sql).toLowerCase();
+
+    expect(normalized).toMatch(/\bbegin;/);
+    expect(normalized).toMatch(/\bcommit;\s*$/);
+    expect(normalized).toContain("pg_catalog.now()");
+    expect(normalized).not.toContain("timezone('utc'");
+    expect(normalized).toContain("security invoker");
+    expect(normalized).toContain("set search_path = ''");
+    expect(normalized).toContain("for update;");
+    expect(normalized).toContain("update public.projects");
+    expect(normalized).toContain("insert into public.readiness_assessments");
+    expect(normalized).not.toMatch(/\bexception\b\s+\bwhen\b/);
+    expect(normalized).toContain("revoke execute on function public.record_readiness_assessment");
+    expect(normalized).toContain("grant execute on function public.record_readiness_assessment");
+  });
+
+  it("000007 enforces DB-side grounding, ownership, pending approval, unique review, pg_catalog.now(), and NULL-safe array append", () => {
+    const sql = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/20261206000007_verification_finding_reviews.sql"),
+      "utf8",
+    );
+    const normalized = stripSqlLineComments(sql).toLowerCase();
+
+    expect(normalized).toMatch(/\bbegin;/);
+    expect(normalized).toMatch(/\bcommit;\s*$/);
+    expect(normalized).toContain("reviewed_at timestamptz not null default pg_catalog.now()");
+    expect(normalized).not.toContain("timezone('utc'");
+    expect(normalized).toContain("unique (analysis_run_id, finding_kind, finding_index)");
+    expect(normalized).toContain("security definer");
+    expect(normalized).toContain("set search_path = ''");
+
+    // Must NOT accept caller-supplied title, description, or evidence content.
+    expect(normalized).not.toContain("p_title");
+    expect(normalized).not.toContain("p_description");
+    expect(normalized).not.toContain("p_evidence_excerpt");
+
+    // Must read trusted finding data & source_text from analysis_runs + enforce ownership & EXACT grounding.
+    expect(normalized).toContain("ar.owner_id = v_uid");
+    expect(normalized).toContain("p.owner_id = v_uid");
+    expect(normalized).toContain("for update of p;");
+    expect(normalized).toContain("v_verification_report->'missedrequirements'");
+    expect(normalized).toContain("v_finding->>'evidenceexcerpt'");
+    expect(normalized).toContain("v_finding->>'suggestedclassification'");
+    expect(normalized).toContain("v_trimmed_excerpt := pg_catalog.btrim(v_evidence_excerpt,");
+    expect(normalized).toContain("pg_catalog.char_length(v_trimmed_excerpt) < 8");
+    expect(normalized).toContain("pg_catalog.strpos(v_source_text, v_trimmed_excerpt) = 0");
+    // Ensure promotion RPC does NOT normalize case, whitespace, or quotes before substring check
+    const promoFn = extractFunctionBody(normalized, "public.promote_verification_missed_requirement");
+    expect(promoFn).not.toContain("regexp_replace");
+    expect(promoFn).not.toContain("v_norm_");
+    expect(normalized).toMatch(/insert into public\.requirements[\s\S]*?'pending',/);
+    expect(normalized).toContain("coalesce(created_requirement_ids, '{}'::uuid[])");
+    expect(normalized).not.toMatch(/\bexception\b\s+\bwhen\b/);
+
+    // Must enforce strict dismissal validation via RLS + can_dismiss_verification_finding across all 6 kinds
+    expect(normalized).toContain("create or replace function public.can_dismiss_verification_finding");
+    expect(normalized).toContain("when 'missed_requirement' then 'missedrequirements'");
+    expect(normalized).toContain("when 'contradiction' then 'contradictions'");
+    expect(normalized).toContain("when 'unsupported_assumption' then 'unsupportedassumptions'");
+    expect(normalized).toContain("when 'incorrect_interpretation' then 'incorrectinterpretations'");
+    expect(normalized).toContain("when 'missing_evidence' then 'missingevidence'");
+    expect(normalized).toContain("when 'importance_classification_flag' then 'importanceclassificationflags'");
+    expect(normalized).toContain("public.can_dismiss_verification_finding(");
+  });
+
+  it("000008 adds missing FK indexes, importance consistency trigger, timestamptz set_updated_at, and qualified analysis_runs policies", () => {
+    const sql = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/20261206000008_final_backend_integrity_hardening.sql"),
+      "utf8",
+    );
+    const normalized = stripSqlLineComments(sql).toLowerCase();
+
+    expect(normalized).toMatch(/\bbegin;/);
+    expect(normalized).toMatch(/\bcommit;\s*$/);
+    expect(normalized).toContain("idx_requirement_evidence_project_id");
+    expect(normalized).toContain("idx_clarification_questions_missing_info_id");
+    expect(normalized).toContain("idx_clarification_questions_requirement_id");
+    expect(normalized).toContain("idx_clarification_responses_project_id");
+    expect(normalized).toContain("new.updated_at = pg_catalog.now();");
+    expect(normalized).toContain("auth.uid() = public.analysis_runs.owner_id");
+    expect(normalized).toContain("where p.id = public.analysis_runs.project_id");
+    expect(normalized).toContain("trg_requirements_enforce_importance_consistency");
+    expect(normalized).toContain("new.scope_impact * 0.40");
+    expect(normalized).toContain("revoke all on table public.projects from public, anon;");
+  });
+});

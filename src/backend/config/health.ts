@@ -13,6 +13,7 @@ export const EXPECTED_SCHEMA_TABLES = [
   "requirements",
   "requirement_evidence",
   "missing_information",
+  "analysis_runs",
   "clarification_questions",
   "clarification_responses",
   "requirement_briefs",
