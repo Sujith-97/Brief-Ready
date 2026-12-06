@@ -5,6 +5,8 @@ export * from "./clarification.service";
 export * from "./brief.service";
 export * from "./checklist.service";
 export * from "./readiness.service";
+export * from "./analysis.service";
 export * from "./ai/extraction.service";
 export * from "./ai/classification.service";
 export * from "./ai/missing-info.service";
+export * from "./ai/verification.service";

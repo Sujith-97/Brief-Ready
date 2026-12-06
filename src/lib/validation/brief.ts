@@ -27,7 +27,27 @@ export const updateBriefSectionInputSchema = z.object({
   content: z.string().max(20000),
 });
 
+export const updateBriefMetadataInputSchema = z
+  .object({
+    briefId: uuidSchema,
+    title: nonEmptyStringSchema.max(180).optional(),
+    summary: z.string().trim().max(2000).optional(),
+    status: briefStatusSchema.optional(),
+  })
+  .refine(
+    (data) =>
+      data.title !== undefined ||
+      data.summary !== undefined ||
+      data.status !== undefined,
+    {
+      message: "Provide at least one field (title, summary, or status) to update.",
+    },
+  );
+
 export type GenerateBriefInput = z.infer<typeof generateBriefInputSchema>;
 export type UpdateBriefSectionInput = z.infer<
   typeof updateBriefSectionInputSchema
+>;
+export type UpdateBriefMetadataInput = z.infer<
+  typeof updateBriefMetadataInputSchema
 >;

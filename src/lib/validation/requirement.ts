@@ -31,6 +31,32 @@ export const requirementApprovalActionSchema = z.object({
   reviewerNotes: z.string().trim().max(2000).nullable().optional(),
 });
 
+export const updateRequirementDetailsInputSchema = z.object({
+  requirementId: uuidSchema,
+  title: nonEmptyStringSchema.max(200).optional(),
+  description: nonEmptyStringSchema.max(4000).optional(),
+  category: requirementCategorySchema.optional(),
+  classification: requirementClassificationSchema.optional(),
+  importanceFactors: importanceFactorScoresSchema.optional(),
+  importanceRationale: z.string().trim().max(1000).nullable().optional(),
+});
+
+export const updateMissingInfoStatusInputSchema = z.object({
+  missingInfoId: uuidSchema,
+  status: z.enum(["open", "resolved", "dismissed"]),
+  resolutionNote: z.string().trim().max(2000).nullable().optional(),
+});
+
+export const addRequirementEvidenceInputSchema = z.object({
+  projectId: uuidSchema,
+  requirementId: uuidSchema,
+  evidence: z
+    .array(
+      sourceEvidenceSchema.omit({ id: true }),
+    )
+    .min(1, "Provide at least one evidence item."),
+});
+
 export const createRequirementInputSchema = z.object({
   projectId: uuidSchema,
   code: nonEmptyStringSchema.max(40),
@@ -55,6 +81,7 @@ export const requirementSchema = z.object({
   importance: z.object({
     factors: importanceFactorScoresSchema,
     weightedScore: z.number().min(0).max(10),
+    importancePercentage: z.number().int().min(0).max(100),
     priorityBand: importanceBandSchema,
     rationale: z.string().nullable(),
   }),
@@ -77,12 +104,22 @@ export const missingInformationSchema = z.object({
   status: missingInfoStatusSchema,
   relatedRequirementIds: z.array(uuidSchema),
   clarificationQuestionId: uuidSchema.nullable(),
+  resolutionNote: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 
 export type RequirementApprovalActionInput = z.infer<
   typeof requirementApprovalActionSchema
+>;
+export type UpdateRequirementDetailsActionInput = z.infer<
+  typeof updateRequirementDetailsInputSchema
+>;
+export type AddRequirementEvidenceActionInput = z.infer<
+  typeof addRequirementEvidenceInputSchema
+>;
+export type UpdateMissingInfoStatusActionInput = z.infer<
+  typeof updateMissingInfoStatusInputSchema
 >;
 export type CreateRequirementInput = z.infer<
   typeof createRequirementInputSchema

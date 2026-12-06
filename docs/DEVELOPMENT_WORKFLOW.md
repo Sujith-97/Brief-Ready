@@ -5,7 +5,7 @@ This foundation on `main` provides shared TypeScript types, Zod contracts, Supab
 ## Prerequisites
 
 1. Copy `.env.example` to `.env.local` and supply your **Supabase Cloud** project URL, anon key, service-role key, and **Google Gemini** API key.
-2. Apply `supabase/migrations/20261205000001_initial_schema.sql` to your Supabase Cloud database via the Supabase SQL Editor or Supabase CLI linked to your cloud project (`supabase db push`). **Do not add a local Supabase Docker setup.**
+2. Apply all nine SQL migrations under `supabase/migrations/` in exact chronological order (`20261205000001_initial_schema.sql` followed by `20261206000001` through `20261206000008`) to your Supabase Cloud database via the Supabase SQL Editor or Supabase CLI linked to your cloud project (`supabase db push`). (Note: `docs/supabase-cloud-deployment.sql` bundles the first six files `20261205000001`–`20261206000005`; `000006`–`000008` must follow in order, and `000007` is idempotent/safe to rerun for repairs.) **Do not add a local Supabase Docker setup.**
 3. Install dependencies and verify baseline checks:
    ```bash
    npm install

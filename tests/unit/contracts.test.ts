@@ -7,8 +7,13 @@ import { SAMPLE_AI_ANALYSIS_FIXTURE } from "@/lib/gemini/fixtures/sample-analysi
 import { evaluateStarterReadiness } from "@/lib/scoring/readiness";
 import {
   aiAnalysisStructuredOutputSchema,
+  calendarDateSchema,
+  createChecklistTaskInputSchema,
   createProjectInputSchema,
   requirementApprovalActionSchema,
+  requirementSchema,
+  updateChecklistTaskInputSchema,
+  updateMissingInfoStatusInputSchema,
 } from "@/lib/validation";
 import {
   assertChecklistRequirementEligible,
@@ -51,6 +56,7 @@ describe("shared contracts and domain invariants", () => {
     expect(draft.classification).toBe("confirmed");
     expect(draft.approvalStatus).toBe("pending");
     expect(draft.importance.weightedScore).toBe(7.75);
+    expect(draft.importance.importancePercentage).toBe(78);
     expect(canCreateChecklistTaskFromRequirement(draft)).toBe(false);
   });
 
@@ -138,5 +144,96 @@ describe("shared contracts and domain invariants", () => {
     expect(readyProject.score).toBe(100);
     expect(readyProject.isBriefReady).toBe(true);
     expect(readyProject.reasons.some((r) => r.severity === "pass")).toBe(true);
+  });
+
+  it("validates checklist calendar due dates strictly in YYYY-MM-DD format", () => {
+    expect(calendarDateSchema.safeParse("2026-12-06").success).toBe(true);
+    expect(calendarDateSchema.safeParse("2024-02-29").success).toBe(true);
+
+    for (const invalidDate of [
+      "2026-02-30",
+      "2025-02-29",
+      "2026-04-31",
+      "2026-13-01",
+      "2026-00-10",
+      "12/06/2026",
+      "2026-12-06T00:00:00Z",
+      "tomorrow",
+      "",
+    ]) {
+      expect(calendarDateSchema.safeParse(invalidDate).success).toBe(false);
+    }
+
+    const baseCreate = {
+      projectId: "11111111-1111-4111-8111-111111111111",
+      requirementId: "22222222-2222-4222-8222-222222222222",
+      title: "Implement SSO callback",
+    };
+
+    expect(
+      createChecklistTaskInputSchema.safeParse({
+        ...baseCreate,
+        dueDate: "2026-12-31",
+      }).success,
+    ).toBe(true);
+    expect(
+      createChecklistTaskInputSchema.safeParse({
+        ...baseCreate,
+        dueDate: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      createChecklistTaskInputSchema.safeParse({
+        ...baseCreate,
+        dueDate: "2026-02-30",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      updateChecklistTaskInputSchema.safeParse({
+        taskId: "33333333-3333-4333-8333-333333333333",
+        dueDate: "2026-02-30",
+      }).success,
+    ).toBe(false);
+    expect(
+      updateChecklistTaskInputSchema.safeParse({
+        taskId: "33333333-3333-4333-8333-333333333333",
+        dueDate: "2026-03-15",
+      }).success,
+    ).toBe(true);
+
+    expect(
+      requirementSchema.safeParse({
+        id: "22222222-2222-4222-8222-222222222222",
+        projectId: "11111111-1111-4111-8111-111111111111",
+        code: "REQ-001",
+        title: "Auth",
+        description: "SSO auth",
+        category: "functional",
+        classification: "confirmed",
+        approvalStatus: "pending",
+        importance: {
+          factors: { scopeImpact: 8, timeCostImpact: 6, dependencyImpact: 9, urgency: 8 },
+          weightedScore: 7.75,
+          importancePercentage: 78,
+          priorityBand: "high",
+          rationale: null,
+        },
+        evidence: [],
+        clarificationIds: [],
+        reviewerNotes: null,
+        approvedBy: null,
+        approvedAt: null,
+        createdAt: "2026-12-06T00:00:00Z",
+        updatedAt: "2026-12-06T00:00:00Z",
+      }).success,
+    ).toBe(true);
+
+    expect(
+      updateMissingInfoStatusInputSchema.safeParse({
+        missingInfoId: "44444444-4444-4444-8444-444444444444",
+        status: "clarification_requested",
+      }).success,
+    ).toBe(false);
   });
 });

@@ -149,3 +149,18 @@ export const API_ERROR_CODES = [
   "INTERNAL_ERROR",
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
+
+export const VERIFICATION_FINDING_KINDS = [
+  "missed_requirement",
+  "contradiction",
+  "unsupported_assumption",
+  "incorrect_interpretation",
+  "missing_evidence",
+  "importance_classification_flag",
+] as const;
+export type VerificationFindingKind =
+  (typeof VERIFICATION_FINDING_KINDS)[number];
+
+export const VERIFICATION_REVIEW_ACTIONS = ["promoted", "dismissed"] as const;
+export type VerificationReviewAction =
+  (typeof VERIFICATION_REVIEW_ACTIONS)[number];

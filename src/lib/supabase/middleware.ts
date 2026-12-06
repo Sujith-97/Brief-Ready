@@ -28,6 +28,8 @@ export async function updateSupabaseSession(request: NextRequest) {
     return response;
   }
 
+  const cacheHeaders: Record<string, string> = {};
+
   const supabase = createServerClient<Database>(config.url, config.anonKey, {
     cookies: {
       getAll() {
@@ -39,6 +41,7 @@ export async function updateSupabaseSession(request: NextRequest) {
           value: string;
           options: CookieOptions;
         }[],
+        headers: Record<string, string>,
       ) {
         cookiesToSet.forEach(({ name, value }) =>
           request.cookies.set(name, value),
@@ -48,6 +51,10 @@ export async function updateSupabaseSession(request: NextRequest) {
         });
         cookiesToSet.forEach(({ name, value, options }) =>
           response.cookies.set(name, value, options),
+        );
+        Object.assign(cacheHeaders, headers);
+        Object.entries(cacheHeaders).forEach(([key, value]) =>
+          response.headers.set(key, value),
         );
       },
     },

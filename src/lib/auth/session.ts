@@ -3,6 +3,10 @@ import "server-only";
 import type { User } from "@supabase/supabase-js";
 import type { NextResponse } from "next/server";
 import {
+  resolveRequestId,
+  validateOrGenerateRequestId,
+} from "@/lib/api/handler";
+import {
   apiConfigurationError,
   apiForbidden,
   apiUnauthorized,
@@ -32,10 +36,17 @@ export async function getAuthenticatedUser(): Promise<
   return { status: "authenticated", user: data.user };
 }
 
-export async function requireAuthenticatedUser(): Promise<
+export async function requireAuthenticatedUser(
+  requestOrId?: Request | string,
+): Promise<
   | { ok: true; user: User }
   | { ok: false; response: NextResponse<ApiErrorResponse> }
 > {
+  const requestId =
+    typeof requestOrId === "string"
+      ? validateOrGenerateRequestId(requestOrId)
+      : resolveRequestId(requestOrId);
+
   const authResult = await getAuthenticatedUser();
 
   if (authResult.status === "unconfigured") {
@@ -49,6 +60,7 @@ export async function requireAuthenticatedUser(): Promise<
             "NEXT_PUBLIC_SUPABASE_ANON_KEY",
           ],
         },
+        requestId,
       ),
     };
   }
@@ -58,6 +70,7 @@ export async function requireAuthenticatedUser(): Promise<
       ok: false,
       response: apiUnauthorized(
         "Sign in with Supabase Auth before accessing BriefReady APIs.",
+        requestId,
       ),
     };
   }
@@ -73,12 +86,14 @@ export async function requireAuthenticatedUser(): Promise<
 export function assertResourceOwnership(
   resourceOwnerId: string,
   authenticatedUserId: string,
+  requestId?: string,
 ): { ok: true } | { ok: false; response: NextResponse<ApiErrorResponse> } {
   if (resourceOwnerId !== authenticatedUserId) {
     return {
       ok: false,
       response: apiForbidden(
         "This project resource belongs to a different owner.",
+        requestId,
       ),
     };
   }
