@@ -24,6 +24,7 @@ import {
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
 import { ProjectStatusBadge } from "@/components/dashboard/project-status-badge";
 import { EmptyState } from "@/components/layout/empty-state";
+import { RequirementsWorkspace } from "@/components/requirements/requirements-workspace";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -778,12 +779,15 @@ export function ProjectWorkspaceShell({
         </div>
       ) : null}
 
-      {/* Preserved Module Tabs (Phases 3–5) */}
+      {/* Phase 3: Requirements Management */}
       {activeTab === "requirements" ? (
-        <EmptyState
-          icon={ListChecks}
-          title="No requirements extracted for this project"
-          description="Confirmed requirements, unclear items, and missing decisions will appear here after analysis runs."
+        <RequirementsWorkspace
+          projectId={projectId}
+          projectName={project?.name ?? "Project Workspace"}
+          initialRequirements={overview.requirements}
+          initialMissingInfo={overview.missingInformation}
+          serviceAvailable={overview.requirementsServiceAvailable}
+          onGoToOverview={() => setActiveTab("overview")}
         />
       ) : null}
 

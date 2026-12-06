@@ -10,7 +10,12 @@ import {
   readinessService,
   requirementService,
 } from "@/services";
-import type { Project, ReadinessAssessment } from "@/types";
+import type {
+  MissingInformation,
+  Project,
+  ReadinessAssessment,
+  Requirement,
+} from "@/types";
 
 export interface ProjectOverviewMetrics {
   totalRequirements: number | null;
@@ -30,6 +35,9 @@ export interface ProjectOverviewMetrics {
 export interface ProjectOverviewData {
   authStatus: "authenticated" | "unauthenticated" | "unconfigured";
   project: Project | null;
+  requirements: Requirement[];
+  missingInformation: MissingInformation[];
+  requirementsServiceAvailable: boolean;
   readinessAssessment: ReadinessAssessment | null;
   metrics: ProjectOverviewMetrics;
 }
@@ -73,6 +81,9 @@ export async function loadProjectOverviewData(
     return {
       authStatus: authResult.status,
       project: null,
+      requirements: [],
+      missingInformation: [],
+      requirementsServiceAvailable: false,
       readinessAssessment: null,
       metrics: emptyMetrics,
     };
@@ -151,6 +162,9 @@ export async function loadProjectOverviewData(
   return {
     authStatus: authResult.status,
     project: projectResult.value,
+    requirements,
+    missingInformation: missingInfoResult.value,
+    requirementsServiceAvailable: reqResult.ok && missingInfoResult.ok,
     readinessAssessment: readinessResult.value,
     metrics: {
       totalRequirements,

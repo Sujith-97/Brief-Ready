@@ -1,4 +1,4 @@
-import { AlertTriangle, MessageSquarePlus } from "lucide-react";
+import { AlertCircle, MessageSquarePlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +13,7 @@ import type { MissingInformation, MissingInfoSeverity } from "@/types";
 
 export interface MissingInformationCardProps {
   item: MissingInformation;
+  relatedCodes?: string[];
   onCreateClarification?: (missingInfoId: string) => void;
 }
 
@@ -28,16 +29,20 @@ const SEVERITY_VARIANT: Record<
 
 export function MissingInformationCard({
   item,
+  relatedCodes = [],
   onCreateClarification,
 }: MissingInformationCardProps) {
   return (
-    <Card className="border-amber-200/80">
-      <CardHeader className="space-y-2">
+    <Card className="border-red-200/80 bg-card">
+      <CardHeader className="space-y-2 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-amber-600" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="destructive">
+              <AlertCircle className="h-3 w-3 shrink-0" />
+              <span>Missing</span>
+            </Badge>
             <Badge variant={SEVERITY_VARIANT[item.severity]} className="capitalize">
-              {item.severity} gap
+              {item.severity} severity
             </Badge>
           </div>
           <Badge variant="outline" className="capitalize">
@@ -45,19 +50,37 @@ export function MissingInformationCard({
           </Badge>
         </div>
 
-        <CardTitle>{item.title}</CardTitle>
-        <CardDescription>{item.description}</CardDescription>
+        <CardTitle className="text-base">{item.title}</CardTitle>
+        <CardDescription className="text-slate-600 leading-relaxed">
+          {item.description}
+        </CardDescription>
       </CardHeader>
 
-      <CardContent className="text-xs space-y-1.5">
-        <p className="font-medium text-foreground">Delivery / Architecture Impact</p>
-        <p className="text-muted-foreground leading-relaxed">
-          {item.impactSummary}
-        </p>
+      <CardContent className="text-xs space-y-2.5 pb-4">
+        <div className="rounded-lg border border-red-100 bg-red-50/50 p-3 space-y-1">
+          <p className="font-semibold text-red-900 uppercase tracking-wider text-[11px]">
+            Why This Matters
+          </p>
+          <p className="text-slate-700 leading-relaxed">{item.impactSummary}</p>
+        </div>
+
+        {relatedCodes.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+            <span className="font-medium text-foreground">Related:</span>
+            {relatedCodes.map((code) => (
+              <span
+                key={code}
+                className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+              >
+                {code}
+              </span>
+            ))}
+          </div>
+        ) : null}
       </CardContent>
 
       {onCreateClarification ? (
-        <CardFooter className="border-t border-border pt-4">
+        <CardFooter className="border-t border-border pt-3.5">
           <Button
             type="button"
             size="sm"
