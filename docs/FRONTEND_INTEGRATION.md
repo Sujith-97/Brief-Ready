@@ -133,7 +133,17 @@ GET /api/brief?projectId=11111111-1111-4111-8111-111111111111&version=1
 ## 4. Known Limitations & Operational Notes
 
 - **Single-Owner Authorization Model:** All tables enforce strict `owner_id = auth.uid()` isolation. Multi-member team workspaces or distinct reviewer/stakeholder accounts on a single project are not part of this milestone.
-- **Database Migration Prerequisite:** Before hitting live Supabase Cloud from the frontend, apply all eight SQL files under `supabase/migrations/` (`20261205000001` through `20261206000008`) in exact chronological order. (Note: `docs/supabase-cloud-deployment.sql` only bundles `000001`–`000005`; `000006`–`000008` must also be applied.)
+- **Database Migration Prerequisite:** Before hitting live Supabase Cloud from the frontend, apply all nine SQL files under `supabase/migrations/` in exact chronological order:
+  1. `20261205000001_initial_schema.sql`
+  2. `20261206000001_fix_rls_outer_column_qualification.sql`
+  3. `20261206000002_atomic_persistence_rpcs.sql`
+  4. `20261206000003_requirements_security_boundary.sql`
+  5. `20261206000004_brief_versioning_and_locks.sql`
+  6. `20261206000005_source_analysis_runs_and_integrity.sql`
+  7. `20261206000006_atomic_readiness_persistence.sql`
+  8. `20261206000007_verification_finding_reviews.sql` (idempotent/self-repairing if a prior partial run exists)
+  9. `20261206000008_final_backend_integrity_hardening.sql`
+  *(Note: `docs/supabase-cloud-deployment.sql` only bundles files 1–6; files 7–9 must be applied separately in order.)*
 - **AI Provider Availability:** `/api/analysis` requires `GEMINI_API_KEY` on the server; missing config yields `503 CONFIGURATION_ERROR` and provider failures/timeouts yield `502`/`504`.
 - **Payload & Input Scope:** Request bodies over `256 KB` (`262,144` bytes) return `413`. Source submissions accept plain text only (`20..50,000` chars); PDF, DOCX, audio, and image parsing are not implemented. Split large client transcripts across multiple `/api/analysis` calls—`analysis_runs` preserves each batch separately.
 - **Endpoint Scope Notes:** `GET /api/clarifications` requires `projectId` (no cross-project listing endpoint); individual requirement/evidence/missing-info/brief delete endpoints, custom brief section creation/reordering, brief PDF/Markdown export, and API rate limiting are not yet implemented.

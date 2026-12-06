@@ -1091,6 +1091,15 @@ describe("Static SQL security tests — Migrations 000006 & 000007 hardening", (
     expect(promoFn).not.toContain("v_norm_");
     expect(normalized).toMatch(/insert into public\.requirements[\s\S]*?'pending',/);
     expect(normalized).toContain("coalesce(created_requirement_ids, '{}'::uuid[])");
+    expect(normalized).toContain(
+      "((pg_catalog.regexp_match(pg_catalog.btrim(r.code), '^req-([0-9]{1,18})$'))[1])::bigint",
+    );
+    expect(normalized).not.toMatch(/pg_catalog\.substring\([^)]*\bfrom\b/);
+    expect(normalized).toContain("drop policy if exists \"users can view their own verification reviews\"");
+    expect(normalized).toContain("drop policy if exists \"users can record their own verification dismissals\"");
+    expect(normalized).toContain("drop function if exists public.promote_verification_missed_requirement(");
+    expect(normalized).toContain("alter column reviewed_at set default pg_catalog.now()");
+    expect(normalized).toContain("pg_catalog.pg_attribute");
     expect(normalized).not.toMatch(/\bexception\b\s+\bwhen\b/);
 
     // Must enforce strict dismissal validation via RLS + can_dismiss_verification_finding across all 6 kinds

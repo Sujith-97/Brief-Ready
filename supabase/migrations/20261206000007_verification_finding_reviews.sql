@@ -1,19 +1,21 @@
 -- BriefReady: Pass 2 Verification Finding Reviews & Exact-Grounded Missed-Requirement Promotion
 --
--- Additive migration:
--- - Adds `public.verification_finding_reviews` with `unique (analysis_run_id, finding_kind, finding_index)`
+-- Additive & idempotent/self-repairing migration:
+-- - Creates or verifies `public.verification_finding_reviews` with all expected columns,
+--   `reviewed_at` defaulting to `pg_catalog.now()`, and `unique (analysis_run_id, finding_kind, finding_index)`
 --   to preserve auditability and prevent duplicate promotion or double-review.
 -- - Adds `public.can_dismiss_verification_finding(...)` (SECURITY INVOKER, `set search_path = ''`)
---   and enforces it in the INSERT RLS policy so dismissals must target an existing,
+--   and drops/recreates the RLS policies idempotently so dismissals must target an existing,
 --   valid JSON object element within the owning user's stored `analysis_runs.verification_report`.
--- - Adds `public.promote_verification_missed_requirement(...)` (SECURITY DEFINER,
---   `set search_path = ''`) which independently verifies run & project ownership,
---   reads the stored `missedRequirements[p_finding_index]` object and `source_text`
---   directly from `public.analysis_runs`, enforces EXACT substring matching (case-,
---   internal-whitespace-, and quote-sensitive after leading/trailing whitespace trimming,
---   minimum 8 characters), prevents duplicate promotion, allocates `REQ-00N` under a
---   project `FOR UPDATE` lock, inserts a `pending` requirement + exact trimmed evidence
---   + audit review row atomically, and safely appends to `analysis_runs.created_requirement_ids`.
+-- - Drops any stale 17-argument overload of `public.promote_verification_missed_requirement` and
+--   creates `public.promote_verification_missed_requirement(uuid, integer, numeric, numeric, numeric, numeric, numeric, text)`
+--   (SECURITY DEFINER, `set search_path = ''`) which independently verifies run & project ownership,
+--   reads stored `missedRequirements[p_finding_index]` and `source_text` directly from `public.analysis_runs`,
+--   enforces EXACT substring matching (case-, internal-whitespace-, and quote-sensitive after
+--   leading/trailing whitespace trimming, minimum 8 characters), prevents duplicate promotion,
+--   allocates `REQ-00N` under a project `FOR UPDATE` lock using `pg_catalog.regexp_match(...)`,
+--   inserts a `pending` requirement + exact trimmed evidence + audit review row atomically,
+--   and safely appends to `analysis_runs.created_requirement_ids`.
 
 begin;
 
@@ -45,6 +47,69 @@ create table if not exists public.verification_finding_reviews (
     or action = 'promoted'
   )
 );
+
+-- Verify schema compatibility if the table already existed from an earlier execution;
+-- fail loudly on incompatible schemas and repair missing default/unique constraints.
+do $$
+declare
+  v_missing_col_count integer;
+  v_has_unique_target boolean;
+begin
+  select count(*)
+  into v_missing_col_count
+  from (
+    values
+      ('id'),
+      ('analysis_run_id'),
+      ('project_id'),
+      ('owner_id'),
+      ('finding_kind'),
+      ('finding_index'),
+      ('action'),
+      ('promoted_requirement_id'),
+      ('reason'),
+      ('reviewed_by'),
+      ('reviewed_at')
+  ) as expected(col_name)
+  where not exists (
+    select 1
+    from pg_catalog.pg_attribute a
+    where a.attrelid = 'public.verification_finding_reviews'::regclass
+      and a.attname = expected.col_name
+      and a.attnum > 0
+      and not a.attisdropped
+  );
+
+  if v_missing_col_count > 0 then
+    raise exception 'Existing public.verification_finding_reviews table is missing expected columns and cannot be safely repaired.'
+      using errcode = '42P07';
+  end if;
+
+  select exists (
+    select 1
+    from pg_catalog.pg_constraint c
+    where c.conrelid = 'public.verification_finding_reviews'::regclass
+      and c.contype = 'u'
+      and (
+        select pg_catalog.array_agg(a.attname::text order by u.ord)
+        from pg_catalog.unnest(c.conkey) with ordinality as u(attnum, ord)
+        join pg_catalog.pg_attribute a
+          on a.attrelid = c.conrelid
+         and a.attnum = u.attnum
+      ) = array['analysis_run_id', 'finding_kind', 'finding_index']
+  )
+  into v_has_unique_target;
+
+  if not v_has_unique_target then
+    alter table public.verification_finding_reviews
+      add constraint uq_verification_finding_reviews_target
+      unique (analysis_run_id, finding_kind, finding_index);
+  end if;
+end
+$$;
+
+alter table public.verification_finding_reviews
+  alter column reviewed_at set default pg_catalog.now();
 
 create index if not exists idx_verification_reviews_run_id
   on public.verification_finding_reviews(analysis_run_id);
@@ -155,12 +220,16 @@ grant execute on function public.can_dismiss_verification_finding(
 
 alter table public.verification_finding_reviews enable row level security;
 
+drop policy if exists "Users can view their own verification reviews"
+  on public.verification_finding_reviews;
 create policy "Users can view their own verification reviews"
   on public.verification_finding_reviews for select
   using (auth.uid() = owner_id);
 
 -- Direct client inserts are allowed only for immutable, verified dismissals; promotions
 -- must execute atomically through `promote_verification_missed_requirement`.
+drop policy if exists "Users can record their own verification dismissals"
+  on public.verification_finding_reviews;
 create policy "Users can record their own verification dismissals"
   on public.verification_finding_reviews for insert
   with check (
@@ -179,6 +248,28 @@ create policy "Users can record their own verification dismissals"
 
 revoke all on table public.verification_finding_reviews from public, anon;
 grant select, insert on table public.verification_finding_reviews to authenticated;
+
+-- Remove any legacy 17-argument overload created by earlier drafts so only the
+-- hardened, DB-grounded 8-argument SECURITY DEFINER function exists.
+drop function if exists public.promote_verification_missed_requirement(
+  uuid,
+  integer,
+  text,
+  text,
+  text,
+  text,
+  numeric,
+  numeric,
+  numeric,
+  numeric,
+  numeric,
+  text,
+  text,
+  text,
+  text,
+  text,
+  text
+);
 
 create or replace function public.promote_verification_missed_requirement(
   p_analysis_run_id uuid,
@@ -387,7 +478,7 @@ begin
     max(
       case
         when pg_catalog.btrim(r.code) ~ '^REQ-[0-9]{1,18}$'
-          then pg_catalog.substring(pg_catalog.btrim(r.code) from '^REQ-([0-9]{1,18})$')::bigint
+          then ((pg_catalog.regexp_match(pg_catalog.btrim(r.code), '^REQ-([0-9]{1,18})$'))[1])::bigint
         else 0
       end
     ),
