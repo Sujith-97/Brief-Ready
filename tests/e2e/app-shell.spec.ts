@@ -97,6 +97,22 @@ test.describe("BriefReady SaaS shell & dashboard", () => {
 
     await page
       .getByRole("navigation", { name: "Project workspace modules" })
+      .getByRole("button", { name: "Project Brief" })
+      .click();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Project Brief" }),
+    ).toBeVisible();
+
+    await page
+      .getByRole("navigation", { name: "Project workspace modules" })
+      .getByRole("button", { name: "Checklist" })
+      .click();
+    await expect(
+      page.getByText("No checklist tasks created yet"),
+    ).toBeVisible();
+
+    await page
+      .getByRole("navigation", { name: "Project workspace modules" })
       .getByRole("button", { name: "Readiness" })
       .click();
     await expect(page.getByText("Readiness Not Assessed")).toBeVisible();

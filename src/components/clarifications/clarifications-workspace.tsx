@@ -58,6 +58,7 @@ export interface ClarificationsWorkspaceProps {
   requirements: Requirement[];
   missingInformation: MissingInformation[];
   serviceAvailable: boolean;
+  initialStatusFilter?: "all" | "pending" | "answered" | "resolved";
   onNavigateToRequirement?: (requirementId: string) => void;
 }
 
@@ -118,6 +119,7 @@ export function ClarificationsWorkspace({
   requirements,
   missingInformation,
   serviceAvailable,
+  initialStatusFilter = "all",
   onNavigateToRequirement,
 }: ClarificationsWorkspaceProps) {
   const [clarifications, setClarifications] =
@@ -129,12 +131,17 @@ export function ClarificationsWorkspace({
 
   // Filter & group states
   const [searchQuery, setSearchQuery] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState<StatusFilter>("all");
+  const [statusFilter, setStatusFilter] =
+    React.useState<StatusFilter>(initialStatusFilter);
   const [categoryFilter, setCategoryFilter] =
     React.useState<CategoryFilter>("all");
   const [priorityFilter, setPriorityFilter] =
     React.useState<PriorityFilter>("all");
   const [groupBy, setGroupBy] = React.useState<GroupByOption>("none");
+
+  React.useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+  }, [initialStatusFilter]);
 
   // Loading & feedback states
   const [isRefreshing, setIsRefreshing] = React.useState(false);

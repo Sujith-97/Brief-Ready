@@ -3,6 +3,7 @@ import "server-only";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { uuidSchema } from "@/lib/validation";
 import {
+  briefService,
   checklistService,
   clarificationService,
   NotImplementedServiceError,
@@ -11,11 +12,13 @@ import {
   requirementService,
 } from "@/services";
 import type {
+  ChecklistTask,
   ClarificationQuestion,
   MissingInformation,
   Project,
   ReadinessAssessment,
   Requirement,
+  RequirementBrief,
 } from "@/types";
 
 export interface ProjectOverviewMetrics {
@@ -39,8 +42,13 @@ export interface ProjectOverviewData {
   requirements: Requirement[];
   missingInformation: MissingInformation[];
   clarifications: ClarificationQuestion[];
+  brief: RequirementBrief | null;
+  checklistTasks: ChecklistTask[];
   requirementsServiceAvailable: boolean;
   clarificationsServiceAvailable: boolean;
+  briefServiceAvailable: boolean;
+  checklistServiceAvailable: boolean;
+  readinessServiceAvailable: boolean;
   readinessAssessment: ReadinessAssessment | null;
   metrics: ProjectOverviewMetrics;
 }
@@ -87,8 +95,13 @@ export async function loadProjectOverviewData(
       requirements: [],
       missingInformation: [],
       clarifications: [],
+      brief: null,
+      checklistTasks: [],
       requirementsServiceAvailable: false,
       clarificationsServiceAvailable: false,
+      briefServiceAvailable: false,
+      checklistServiceAvailable: false,
+      readinessServiceAvailable: false,
       readinessAssessment: null,
       metrics: emptyMetrics,
     };
@@ -101,6 +114,7 @@ export async function loadProjectOverviewData(
     reqResult,
     missingInfoResult,
     clarResult,
+    briefResult,
     tasksResult,
     readinessResult,
   ] = await Promise.all([
@@ -111,6 +125,7 @@ export async function loadProjectOverviewData(
       [],
     ),
     safeCall(() => clarificationService.listByProject(ctx, idCheck.data), []),
+    safeCall(() => briefService.getLatestBrief(ctx, idCheck.data), null),
     safeCall(() => checklistService.listByProject(ctx, idCheck.data), []),
     safeCall(() => readinessService.assessProject(ctx, idCheck.data), null),
   ]);
@@ -170,8 +185,13 @@ export async function loadProjectOverviewData(
     requirements,
     missingInformation: missingInfoResult.value,
     clarifications,
+    brief: briefResult.value,
+    checklistTasks: tasks,
     requirementsServiceAvailable: reqResult.ok && missingInfoResult.ok,
     clarificationsServiceAvailable: clarResult.ok,
+    briefServiceAvailable: briefResult.ok,
+    checklistServiceAvailable: tasksResult.ok,
+    readinessServiceAvailable: readinessResult.ok,
     readinessAssessment: readinessResult.value,
     metrics: {
       totalRequirements,

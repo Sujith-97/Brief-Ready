@@ -21,10 +21,11 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
+import { ProjectBriefWorkspace } from "@/components/brief/project-brief-workspace";
+import { ChecklistWorkspace } from "@/components/checklist/checklist-workspace";
+import { ReadinessWorkspace } from "@/components/checklist/readiness-workspace";
 import { ClarificationsWorkspace } from "@/components/clarifications/clarifications-workspace";
 import { ProjectStatusBadge } from "@/components/dashboard/project-status-badge";
-import { EmptyState } from "@/components/layout/empty-state";
 import { RequirementsWorkspace } from "@/components/requirements/requirements-workspace";
 import { Button } from "@/components/ui/button";
 import {
@@ -149,6 +150,12 @@ export function ProjectWorkspaceShell({
   const [focusedRequirementId, setFocusedRequirementId] = React.useState<
     string | null
   >(initialRequirementId ?? null);
+  const [reqFilter, setReqFilter] = React.useState<
+    "all" | "confirmed" | "unclear" | "missing"
+  >("all");
+  const [clarFilter, setClarFilter] = React.useState<
+    "all" | "pending" | "answered" | "resolved"
+  >("all");
   const [sourceText, setSourceText] = React.useState(
     project?.rawInputText ?? "",
   );
@@ -399,7 +406,7 @@ export function ProjectWorkspaceShell({
   return (
     <div className="space-y-6">
       {/* Section 1: Project Header */}
-      <header className="space-y-4 border-b border-border pb-5">
+      <header className="space-y-4 border-b border-border pb-5 print:hidden">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button asChild variant="ghost" size="sm" className="-ml-2">
             <Link href="/projects">
@@ -523,7 +530,7 @@ export function ProjectWorkspaceShell({
       {/* Section 4: Workspace Navigation */}
       <nav
         aria-label="Project workspace modules"
-        className="flex items-center gap-1.5 overflow-x-auto border-b border-border pb-2"
+        className="flex items-center gap-1.5 overflow-x-auto border-b border-border pb-2 print:hidden"
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -812,6 +819,7 @@ export function ProjectWorkspaceShell({
           initialMissingInfo={overview.missingInformation}
           serviceAvailable={overview.requirementsServiceAvailable}
           selectedRequirementId={focusedRequirementId}
+          initialTypeFilter={reqFilter}
           onGoToOverview={() => setActiveTab("overview")}
         />
       ) : null}
@@ -826,31 +834,66 @@ export function ProjectWorkspaceShell({
           requirements={overview.requirements}
           missingInformation={overview.missingInformation}
           serviceAvailable={overview.clarificationsServiceAvailable}
+          initialStatusFilter={clarFilter}
           onNavigateToRequirement={(reqId) => {
             setFocusedRequirementId(reqId);
+            setReqFilter("all");
             setActiveTab("requirements");
           }}
         />
       ) : null}
 
+      {/* Phase 5: Project Brief */}
       {activeTab === "brief" ? (
-        <EmptyState
-          icon={FileText}
-          title="No project brief generated yet"
-          description="Generate a structured project brief once core requirements are approved."
+        <ProjectBriefWorkspace
+          projectId={projectId}
+          project={project}
+          initialBrief={overview.brief}
+          requirements={overview.requirements}
+          missingInformation={overview.missingInformation}
+          clarifications={overview.clarifications}
+          onNavigateToSection={(tab) => setActiveTab(tab)}
         />
       ) : null}
 
+      {/* Phase 5: Interactive Development Checklist */}
       {activeTab === "checklist" ? (
-        <EmptyState
-          icon={CheckSquare}
-          title="No checklist tasks created yet"
-          description="Implementation checklist tasks can be created from approved requirements."
+        <ChecklistWorkspace
+          projectId={projectId}
+          projectName={project?.name ?? "Project Workspace"}
+          initialTasks={overview.checklistTasks}
+          requirements={overview.requirements}
+          serviceAvailable={overview.checklistServiceAvailable}
+          onGoToRequirements={() => {
+            setReqFilter("all");
+            setActiveTab("requirements");
+          }}
         />
       ) : null}
 
+      {/* Phase 5: Project Readiness */}
       {activeTab === "readiness" ? (
-        <ReadinessPanel assessment={readinessAssessment} />
+        <ReadinessWorkspace
+          projectId={projectId}
+          projectName={project?.name ?? "Project Workspace"}
+          initialAssessment={readinessAssessment}
+          requirements={overview.requirements}
+          missingInformation={overview.missingInformation}
+          clarifications={overview.clarifications}
+          checklistTasks={overview.checklistTasks}
+          requirementsServiceAvailable={overview.requirementsServiceAvailable}
+          clarificationsServiceAvailable={overview.clarificationsServiceAvailable}
+          checklistServiceAvailable={overview.checklistServiceAvailable}
+          onNavigateRequirements={(filter = "all") => {
+            setReqFilter(filter);
+            setActiveTab("requirements");
+          }}
+          onNavigateClarifications={(filter = "all") => {
+            setClarFilter(filter);
+            setActiveTab("clarifications");
+          }}
+          onNavigateTab={(tab) => setActiveTab(tab)}
+        />
       ) : null}
     </div>
   );

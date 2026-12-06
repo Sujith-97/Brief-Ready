@@ -43,6 +43,7 @@ export interface RequirementsWorkspaceProps {
   initialMissingInfo: MissingInformation[];
   serviceAvailable: boolean;
   selectedRequirementId?: string | null;
+  initialTypeFilter?: "all" | "confirmed" | "unclear" | "missing";
   onGoToOverview?: () => void;
 }
 
@@ -83,6 +84,7 @@ export function RequirementsWorkspace({
   initialMissingInfo,
   serviceAvailable,
   selectedRequirementId = null,
+  initialTypeFilter = "all",
   onGoToOverview,
 }: RequirementsWorkspaceProps) {
   const [requirements, setRequirements] = React.useState<Requirement[]>(initialRequirements);
@@ -105,9 +107,13 @@ export function RequirementsWorkspace({
 
   // Filters
   const [searchQuery, setSearchQuery] = React.useState("");
-  const [typeFilter, setTypeFilter] = React.useState<TypeFilter>("all");
+  const [typeFilter, setTypeFilter] = React.useState<TypeFilter>(initialTypeFilter);
   const [categoryFilter, setCategoryFilter] = React.useState<CategoryFilter>("all");
   const [approvalFilter, setApprovalFilter] = React.useState<ApprovalFilter>("all");
+
+  React.useEffect(() => {
+    setTypeFilter(initialTypeFilter);
+  }, [initialTypeFilter]);
 
   // Optional clarification draft modal/inline composer for MissingInformation
   const [clarificationTarget, setClarificationTarget] =

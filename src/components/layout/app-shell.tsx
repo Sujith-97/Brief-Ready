@@ -450,7 +450,7 @@ export function AppShell({ children, user = null }: AppShellProps) {
       {/* Persistent desktop sidebar */}
       <aside
         className={cn(
-          "hidden lg:flex lg:flex-col lg:shrink-0 lg:sticky lg:top-0 lg:h-screen border-r border-border bg-card transition-[width] duration-200",
+          "hidden lg:flex lg:flex-col lg:shrink-0 lg:sticky lg:top-0 lg:h-screen border-r border-border bg-card transition-[width] duration-200 print:hidden",
           sidebarCollapsed ? "lg:w-[68px]" : "lg:w-64",
         )}
       >
@@ -484,7 +484,7 @@ export function AppShell({ children, user = null }: AppShellProps) {
 
       {/* Main content column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-border bg-card/95 backdrop-blur-xs px-4 sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-border bg-card/95 backdrop-blur-xs px-4 sm:px-6 lg:px-8 print:hidden">
           <div className="flex items-center gap-2.5 min-w-0">
             <Button
               type="button"
