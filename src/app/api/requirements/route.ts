@@ -6,7 +6,7 @@ import {
 } from "@/lib/api/handler";
 import { apiSuccess } from "@/lib/api/response";
 import { requireAuthenticatedUser } from "@/lib/auth/session";
-import { requirementApprovalActionSchema } from "@/lib/validation";
+import { requirementPatchActionSchema } from "@/lib/validation";
 import { createServiceContext, requirementService } from "@/services";
 
 export async function GET(request: Request) {
@@ -37,7 +37,7 @@ export async function PATCH(request: Request) {
   try {
     const bodyResult = await parseAndValidateBody(
       request,
-      requirementApprovalActionSchema,
+      requirementPatchActionSchema,
       requestId,
     );
     if (!bodyResult.ok) return bodyResult.response;
@@ -45,9 +45,22 @@ export async function PATCH(request: Request) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
+    const ctx = createServiceContext(auth, requestId);
+
+    if (bodyResult.data.action === "edit_details") {
+      const requirement = await requirementService.updateDetails(
+        ctx,
+        bodyResult.data,
+      );
+      return apiSuccess({ requirement }, 200, requestId);
+    }
+
+    const { action: _action, ...approvalInput } = bodyResult.data;
+    void _action;
+
     const requirement = await requirementService.updateApprovalStatus(
-      createServiceContext(auth, requestId),
-      bodyResult.data,
+      ctx,
+      approvalInput,
     );
 
     return apiSuccess({ requirement }, 200, requestId);

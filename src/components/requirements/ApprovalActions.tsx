@@ -12,29 +12,58 @@ import type {
 export interface ApprovalActionsProps {
   requirementId: string;
   currentStatus: DeveloperApprovalStatus;
+  existingNotes?: string | null;
   disabled?: boolean;
+  busyAction?: DeveloperReviewDecisionStatus | "edit_details" | null;
   onDecision?: (
     requirementId: string,
     status: DeveloperReviewDecisionStatus,
     notes: string | null,
+    clearNotes?: boolean,
   ) => void | Promise<void>;
 }
 
 export function ApprovalActions({
   requirementId,
   currentStatus,
+  existingNotes = null,
   disabled = false,
+  busyAction = null,
   onDecision,
 }: ApprovalActionsProps) {
   const [showNotes, setShowNotes] = React.useState(false);
-  const [notes, setNotes] = React.useState("");
+  const [notes, setNotes] = React.useState(existingNotes ?? "");
+  const [clearSavedNote, setClearSavedNote] = React.useState(false);
+  const inFlightRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!showNotes) {
+      setNotes(existingNotes ?? "");
+      setClearSavedNote(false);
+    }
+  }, [existingNotes, showNotes]);
+
   const isSuperseded = currentStatus === "superseded";
-  const effectiveDisabled = disabled || isSuperseded;
+  const effectiveDisabled = disabled || Boolean(busyAction) || isSuperseded;
 
   const handleAction = async (status: DeveloperReviewDecisionStatus) => {
-    if (effectiveDisabled) return;
-    const trimmedNotes = notes.trim() || null;
-    await onDecision?.(requirementId, status, trimmedNotes);
+    if (effectiveDisabled || inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      const trimmedNotes = notes.trim() || null;
+      const shouldClear =
+        clearSavedNote && trimmedNotes === null && Boolean(existingNotes);
+      await onDecision?.(
+        requirementId,
+        status,
+        shouldClear ? null : trimmedNotes,
+        shouldClear,
+      );
+      setShowNotes(false);
+      setClearSavedNote(false);
+    } finally {
+      inFlightRef.current = false;
+    }
   };
 
   if (isSuperseded) {
@@ -47,7 +76,7 @@ export function ApprovalActions({
   }
 
   return (
-    <div className="space-y-2.5">
+    <div className="w-full space-y-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
@@ -57,7 +86,7 @@ export function ApprovalActions({
           onClick={() => void handleAction("approved")}
         >
           <Check className="h-3.5 w-3.5" />
-          <span>Approve</span>
+          <span>{busyAction === "approved" ? "Approving..." : "Approve"}</span>
         </Button>
 
         <Button
@@ -68,7 +97,11 @@ export function ApprovalActions({
           onClick={() => void handleAction("needs_revision")}
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          <span>Needs Revision</span>
+          <span>
+            {busyAction === "needs_revision"
+              ? "Saving..."
+              : "Request Revision"}
+          </span>
         </Button>
 
         <Button
@@ -79,7 +112,7 @@ export function ApprovalActions({
           onClick={() => void handleAction("rejected")}
         >
           <X className="h-3.5 w-3.5" />
-          <span>Reject</span>
+          <span>{busyAction === "rejected" ? "Rejecting..." : "Reject"}</span>
         </Button>
 
         <Button
@@ -87,20 +120,59 @@ export function ApprovalActions({
           size="sm"
           variant="ghost"
           disabled={effectiveDisabled}
-          onClick={() => setShowNotes((prev) => !prev)}
+          onClick={() => {
+            if (!showNotes) {
+              setNotes(existingNotes ?? "");
+              setClearSavedNote(false);
+            }
+            setShowNotes((prev) => !prev);
+          }}
         >
-          {showNotes ? "Hide Note" : "Add Review Note"}
+          {showNotes
+            ? "Hide Note"
+            : existingNotes
+              ? "Edit Review Note"
+              : "Add Review Note"}
         </Button>
       </div>
 
       {showNotes ? (
-        <Textarea
-          value={notes}
-          onChange={(event) => setNotes(event.target.value)}
-          placeholder="Optional developer review notes or acceptance criteria..."
-          className="min-h-16 text-xs"
-          disabled={effectiveDisabled}
-        />
+        <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5">
+          <Textarea
+            value={notes}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setNotes(nextValue);
+              if (nextValue.trim()) {
+                setClearSavedNote(false);
+              }
+            }}
+            placeholder="Optional developer review notes or acceptance criteria..."
+            className="min-h-16 bg-background text-xs"
+            maxLength={2000}
+            disabled={effectiveDisabled}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <span>
+              Notes are saved when you click Approve, Request Revision, or Reject.
+            </span>
+            {existingNotes ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs"
+                disabled={effectiveDisabled}
+                onClick={() => {
+                  setNotes("");
+                  setClearSavedNote(true);
+                }}
+              >
+                {clearSavedNote ? "Will clear saved note" : "Clear saved note"}
+              </Button>
+            ) : null}
+          </div>
+        </div>
       ) : null}
     </div>
   );

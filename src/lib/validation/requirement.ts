@@ -33,10 +33,82 @@ export const importanceBandSchema = z.enum(IMPORTANCE_BANDS);
 export const missingInfoSeveritySchema = z.enum(MISSING_INFO_SEVERITIES);
 export const missingInfoStatusSchema = z.enum(MISSING_INFO_STATUSES);
 
-export const requirementApprovalActionSchema = z.object({
-  requirementId: uuidSchema,
-  approvalStatus: developerReviewDecisionStatusSchema,
-  reviewerNotes: z.string().trim().max(2000).nullable().optional(),
+export const requirementApprovalActionSchema = z
+  .object({
+    requirementId: uuidSchema,
+    approvalStatus: developerReviewDecisionStatusSchema,
+    reviewerNotes: z.string().trim().max(2000).nullable().optional(),
+    clearNotes: z.boolean().optional(),
+  })
+  .strict();
+
+export const reviewRequirementActionInputSchema =
+  requirementApprovalActionSchema.extend({
+    action: z.literal("review").optional(),
+  });
+
+export const updateRequirementDetailsInputSchema = z
+  .object({
+    action: z.literal("edit_details"),
+    requirementId: uuidSchema,
+    title: nonEmptyStringSchema.max(200).optional(),
+    description: nonEmptyStringSchema.max(4000).optional(),
+    category: requirementCategorySchema.optional(),
+    classification: requirementClassificationSchema.optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.title !== undefined ||
+      value.description !== undefined ||
+      value.category !== undefined ||
+      value.classification !== undefined,
+    {
+      message:
+        "Provide at least one updated requirement field (title or description).",
+    },
+  );
+
+export const requirementPatchActionSchema = z.preprocess(
+  (value) => {
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      !("action" in value)
+    ) {
+      return { ...(value as Record<string, unknown>), action: "review" };
+    }
+    return value;
+  },
+  z.discriminatedUnion("action", [
+    requirementApprovalActionSchema.extend({
+      action: z.literal("review"),
+    }),
+    z.object({
+      action: z.literal("edit_details"),
+      requirementId: uuidSchema,
+      title: nonEmptyStringSchema.max(200).optional(),
+      description: nonEmptyStringSchema.max(4000).optional(),
+      category: requirementCategorySchema.optional(),
+      classification: requirementClassificationSchema.optional(),
+    }).strict(),
+  ]),
+).superRefine((value, ctx) => {
+  if (
+    value.action === "edit_details" &&
+    value.title === undefined &&
+    value.description === undefined &&
+    value.category === undefined &&
+    value.classification === undefined
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["title"],
+      message:
+        "Provide at least one updated requirement field (title or description).",
+    });
+  }
 });
 
 export const createRequirementInputSchema = z.object({
@@ -111,6 +183,12 @@ export const missingInformationSchema = z.object({
 
 export type RequirementApprovalActionInput = z.infer<
   typeof requirementApprovalActionSchema
+>;
+export type UpdateRequirementDetailsInput = z.infer<
+  typeof updateRequirementDetailsInputSchema
+>;
+export type RequirementPatchActionInput = z.infer<
+  typeof requirementPatchActionSchema
 >;
 export type CreateRequirementInput = z.infer<
   typeof createRequirementInputSchema

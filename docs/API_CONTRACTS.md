@@ -57,7 +57,7 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | `/api/projects/[projectId]` | `GET`, `PATCH` | `uuidSchema`, `updateProjectInputSchema` | Implemented (`P4.2`: detail + saved `project_sources` hydration; metadata update & archive-only lifecycle) |
 | `/api/projects/[projectId]/sources` | `GET`, `POST`, `PATCH` | `uuidSchema`, `createProjectSourceInputSchema`, `updateProjectSourceInputSchema` | Implemented (`P4.2.7`: `GET` RLS `SELECT`; `POST` via `create_project_source` RPC returning `201` or `200` `meta.replayed: true`; `PATCH` via project-scoped `update_project_source` RPC) |
 | `/api/analysis` | `POST` | `runAnalysisPayloadSchema`, `idempotencyKeySchema` | Implemented (`P4.3` + Combined `P4.4 + P4.5`: SSR `claim_analysis_run`, snapshot `source_text`, serialized `renew_analysis_run_lease` heartbeat, `analyzeRequirements()`, atomic `complete_analysis_run_persistence`, `D01` completed replay hydration) |
-| `/api/requirements` | `GET`, `PATCH` | `uuidSchema`, `requirementApprovalActionSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
+| `/api/requirements` | `GET`, `PATCH` | `uuidSchema`, `requirementPatchActionSchema` (`review` \| `edit_details`) | Implemented (`P4.6`: SSR project-scoped `GET` with hydrated evidence/clarifications & missing info; discriminated `PATCH` via `review_requirement_approval` & `update_requirement_details`, `approved -> pending` material-edit reset, archived/superseded `409` guards) |
 | `/api/clarifications` | `GET`, `POST`, `PATCH` | `createClarificationQuestionInputSchema`, `submitClarificationResponseInputSchema`, `reviewClarificationResponseInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/brief` | `GET`, `POST`, `PATCH` | `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/tasks` | `GET`, `POST`, `PATCH` | `createChecklistTaskInputSchema`, `updateChecklistTaskInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
@@ -155,3 +155,26 @@ Internal worker fencing tokens (`claimToken`) remain server-side inside `Claimed
 - `502 BAD_GATEWAY` — Gemini upstream API failure, invalid structured JSON, or strict Stage E verbatim grounding failure
 - `503 SERVICE_UNAVAILABLE` — Gemini configuration missing (`GEMINI_API_KEY`) or PostgreSQL/PostgREST outage
 - `504 GATEWAY_TIMEOUT` — Gemini request timeout or `270s` hard execution wall-clock limit exceeded
+
+---
+
+## Requirement Review & Edit Contract (`/api/requirements`)
+
+Implemented in `P4.6` under the MVP-First Development Policy ([`src/services/requirement.service.ts`](../src/services/requirement.service.ts), [`src/app/api/requirements/route.ts`](../src/app/api/requirements/route.ts), [`src/lib/validation/requirement.ts`](../src/lib/validation/requirement.ts)) using authenticated SSR Supabase clients (`SELECT` on `requirements`, `requirement_evidence`, `missing_information`, `missing_information_requirements`, `clarification_questions`) and `SECURITY DEFINER` RPCs (`review_requirement_approval`, `update_requirement_details`).
+
+### `GET /api/requirements?projectId=<uuid>`
+
+- Requires authenticated session (`401`) and valid `projectId` UUID (`400`).
+- Verifies project ownership (`404` if missing or unowned) and returns `{ requirements, missingInformation }` (`200 OK`) ordered by descending `weighted_importance_score`, ascending `code`, with complete hydrated `evidence[]`, `clarificationIds[]`, `importance`, `factorRationales`, and `ambiguityNotes`.
+
+### `PATCH /api/requirements`
+
+Supports two `.strict()` actions (omitted `action` defaults to `"review"` for backwards compatibility):
+
+1. **Developer Review Decision (`action: "review"` or omitted):**
+   - Body: `{ requirementId, approvalStatus: "approved" | "rejected" | "needs_revision", reviewerNotes?: string | null, clearNotes?: boolean }`
+   - Rejects `"pending"`, `"superseded"`, unknown fields (`ownerId`, `approvedBy`), and invalid UUIDs with `400 VALIDATION_ERROR`.
+   - Calls `review_requirement_approval`, preserves existing `reviewerNotes` unless non-empty text or `clearNotes: true` is supplied, enforces `409 CONFLICT` on `'superseded'` rows or `'archived'` projects, and returns hydrated `{ requirement }` (`200 OK`).
+2. **Requirement Detail Edit (`action: "edit_details"`):**
+   - Body: `{ requirementId, action: "edit_details", title?, description?, category?, classification? }` (at least one field required; trimmed `title` `1..200`, `description` `1..4000`).
+   - Calls `update_requirement_details`, preserves all `requirement_evidence` and provenance links untouched, triggers automatic `'approved' -> 'pending'` reset via `enforce_requirement_lifecycle_invariants` when material fields change, enforces `409 CONFLICT` on `'superseded'` rows or `'archived'` projects, and returns hydrated `{ requirement }` (`200 OK`).

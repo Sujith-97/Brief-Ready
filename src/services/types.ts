@@ -43,6 +43,7 @@ import type {
   UpdateChecklistTaskInput,
   UpdateProjectInput,
   UpdateProjectSourceInput,
+  UpdateRequirementDetailsInput,
 } from "@/lib/validation";
 
 export class NotImplementedServiceError extends Error {
@@ -110,6 +111,10 @@ export interface RequirementService {
   updateApprovalStatus(
     ctx: ServiceContext,
     input: RequirementApprovalActionInput,
+  ): Promise<Requirement>;
+  updateDetails(
+    ctx: ServiceContext,
+    input: UpdateRequirementDetailsInput,
   ): Promise<Requirement>;
 }
 

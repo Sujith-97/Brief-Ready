@@ -87,17 +87,6 @@ describe("starter API route handlers", () => {
   it("returns explicit 501 NOT_IMPLEMENTED for remaining unimplemented endpoints", async () => {
     const cases: Array<() => Promise<Response>> = [
       () =>
-        approveRequirement(
-          new Request("http://localhost/api/requirements", {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              requirementId: VALID_UUID,
-              approvalStatus: "approved",
-            }),
-          }),
-        ),
-      () =>
         createClarification(
           new Request("http://localhost/api/clarifications", {
             method: "POST",
@@ -1001,6 +990,370 @@ describe("project source write API routes (POST & PATCH RPC integration)", () =>
         error: { code: string; message: string };
       };
       expect(unexpectedBody.error.code).toBe("INTERNAL_ERROR");
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it("handles GET /api/requirements and PATCH review/edit_details lifecycle, ownership, and error boundaries", async () => {
+    const USER_ID = "11111111-1111-4111-8111-111111111111";
+    const OTHER_USER_ID = "22222222-2222-4222-8222-222222222222";
+    const PROJECT_ID = "33333333-3333-4333-8333-333333333333";
+    const REQ_ID = "44444444-4444-4444-8444-444444444444";
+    const REQ_SUPERSEDED_ID = "55555555-5555-4555-8555-555555555555";
+    const EV_ID = "66666666-6666-4666-8666-666666666666";
+
+    let projectStatus = "in_review";
+    let simulateOutage = false;
+
+    const reqRows: Array<Record<string, unknown>> = [
+      {
+        id: REQ_ID,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-001",
+        title: "Customer Sign In",
+        description: "Customers sign in with email and password.",
+        category: "functional",
+        classification: "confirmed",
+        approval_status: "pending",
+        scope_impact: 8,
+        time_cost_impact: 5,
+        dependency_impact: 6,
+        urgency: 7,
+        weighted_importance_score: 6.65,
+        priority_band: "high",
+        importance_rationale: "Core login capability",
+        factor_rationales: null,
+        reviewer_notes: null,
+        approved_by: null,
+        approved_at: null,
+        analysis_run_id: null,
+        ambiguity_notes: null,
+        superseded_by_run_id: null,
+        superseded_at: null,
+        conflicts_with_requirement_id: null,
+        conflict_kind: null,
+        conflict_note: null,
+        created_at: "2026-12-07T10:00:00Z",
+        updated_at: "2026-12-07T10:00:00Z",
+      },
+      {
+        id: REQ_SUPERSEDED_ID,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-000",
+        title: "Superseded Draft",
+        description: "Historical replaced requirement.",
+        category: "functional",
+        classification: "unclear",
+        approval_status: "superseded",
+        scope_impact: 4,
+        time_cost_impact: 4,
+        dependency_impact: 3,
+        urgency: 2,
+        weighted_importance_score: 3.55,
+        priority_band: "low",
+        importance_rationale: "Superseded item",
+        factor_rationales: null,
+        reviewer_notes: null,
+        approved_by: null,
+        approved_at: null,
+        analysis_run_id: null,
+        ambiguity_notes: null,
+        superseded_by_run_id: "77777777-7777-4777-8777-777777777777",
+        superseded_at: "2026-12-07T10:02:00Z",
+        conflicts_with_requirement_id: null,
+        conflict_kind: null,
+        conflict_note: null,
+        created_at: "2026-12-07T09:50:00Z",
+        updated_at: "2026-12-07T10:02:00Z",
+      },
+    ];
+
+    const evidenceRows = [
+      {
+        id: EV_ID,
+        requirement_id: REQ_ID,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        source_type: "document",
+        source_label: "Product Brief",
+        excerpt: "Customers sign in with email and password.",
+        location_hint: "Paragraph 1",
+        confidence_note: "Verbatim",
+        analysis_run_id: null,
+        analysis_run_source_id: null,
+        source_temp_key: null,
+        project_source_id: null,
+        clarification_response_id: null,
+        start_offset: null,
+        end_offset: null,
+        created_at: "2026-12-07T10:00:00Z",
+      },
+    ];
+
+    let activeUserId = USER_ID;
+
+    const createReqClient = () =>
+      ({
+        from(table: string) {
+          const filters: Array<{ col: string; val: unknown }> = [];
+          const builder = {
+            select() {
+              return builder;
+            },
+            eq(col: string, val: unknown) {
+              filters.push({ col, val });
+              return builder;
+            },
+            order() {
+              return builder;
+            },
+            async maybeSingle() {
+              if (simulateOutage) {
+                return {
+                  data: null,
+                  error: {
+                    code: "PGRST002",
+                    message: 'relation "public.requirements" unavailable',
+                  },
+                };
+              }
+              if (table === "projects") {
+                const match = filters.every((f) =>
+                  f.col === "id"
+                    ? f.val === PROJECT_ID
+                    : f.col === "owner_id"
+                      ? f.val === USER_ID
+                      : true,
+                );
+                return {
+                  data: match
+                    ? { id: PROJECT_ID, owner_id: USER_ID, status: projectStatus }
+                    : null,
+                  error: null,
+                };
+              }
+              if (table === "requirements") {
+                const row = reqRows.find((r) =>
+                  filters.every((f) => r[f.col] === f.val),
+                );
+                return { data: row ?? null, error: null };
+              }
+              return { data: null, error: null };
+            },
+            then(
+              resolve: (value: { data: unknown[]; error: unknown }) => void,
+              reject?: (err: unknown) => void,
+            ) {
+              if (simulateOutage) {
+                Promise.resolve({
+                  data: null as unknown as unknown[],
+                  error: {
+                    code: "PGRST002",
+                    message: 'relation "public.requirements" unavailable',
+                  },
+                }).then(resolve, reject);
+                return;
+              }
+              let source: Array<Record<string, unknown>> = [];
+              if (table === "requirements") source = reqRows;
+              else if (table === "requirement_evidence") source = evidenceRows;
+              Promise.resolve({
+                data: source.filter((r) =>
+                  filters.every((f) => r[f.col] === f.val),
+                ),
+                error: null,
+              }).then(resolve, reject);
+            },
+          };
+          return builder;
+        },
+        async rpc(fn: string, args: Record<string, unknown>) {
+          const req = reqRows.find(
+            (r) =>
+              r.id === args.p_requirement_id && r.owner_id === activeUserId,
+          );
+          if (!req) {
+            return {
+              data: null,
+              error: {
+                code: "P0002",
+                message: "[NOT_FOUND] Requirement was not found.",
+              },
+            };
+          }
+
+          if (fn === "review_requirement_approval") {
+            req.approval_status = args.p_approval_status;
+            req.reviewer_notes = args.p_clear_notes
+              ? null
+              : (args.p_reviewer_notes ?? req.reviewer_notes);
+            req.approved_by =
+              args.p_approval_status === "approved" ? activeUserId : null;
+            req.approved_at =
+              args.p_approval_status === "approved"
+                ? "2026-12-07T11:00:00Z"
+                : null;
+            return { data: { ...req }, error: null };
+          }
+
+          if (fn === "update_requirement_details") {
+            const nextTitle = (args.p_title as string) ?? req.title;
+            const changed = nextTitle !== req.title;
+            req.title = nextTitle;
+            if (typeof args.p_description === "string") {
+              req.description = args.p_description;
+            }
+            if (req.approval_status === "approved" && changed) {
+              req.approval_status = "pending";
+              req.approved_by = null;
+              req.approved_at = null;
+            }
+            return { data: { ...req }, error: null };
+          }
+          throw new Error(`Unexpected RPC ${fn}`);
+        },
+      }) as unknown as AppSupabaseClient;
+
+    mockRequireAuthenticatedUser.mockImplementation(async () => ({
+      ok: true,
+      user: { id: activeUserId, email: "dev@briefready.test" } as never,
+      supabase: createReqClient(),
+    }));
+
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 1. GET hydrated requirements for owned project
+      const listRes = await listRequirements(
+        new Request(`http://localhost/api/requirements?projectId=${PROJECT_ID}`),
+      );
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as {
+        ok: boolean;
+        data: { requirements: Array<{ id: string; evidence: Array<{ id: string }> }> };
+      };
+      expect(listBody.ok).toBe(true);
+      expect(listBody.data.requirements).toHaveLength(2);
+      expect(listBody.data.requirements[0]?.evidence[0]?.id).toBe(EV_ID);
+
+      // 2. PATCH approve + request revision + edit_details reset approved -> pending with preserved evidence
+      const approveRes = await approveRequirement(
+        new Request("http://localhost/api/requirements", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "review",
+            requirementId: REQ_ID,
+            approvalStatus: "approved",
+            reviewerNotes: "Verified by lead developer.",
+          }),
+        }),
+      );
+      expect(approveRes.status).toBe(200);
+      const approveBody = (await approveRes.json()) as {
+        data: { requirement: { approvalStatus: string; evidence: Array<{ id: string }> } };
+      };
+      expect(approveBody.data.requirement.approvalStatus).toBe("approved");
+      expect(approveBody.data.requirement.evidence[0]?.id).toBe(EV_ID);
+
+      const editRes = await approveRequirement(
+        new Request("http://localhost/api/requirements", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "edit_details",
+            requirementId: REQ_ID,
+            title: "Customer Email & Passkey Sign In",
+          }),
+        }),
+      );
+      expect(editRes.status).toBe(200);
+      const editBody = (await editRes.json()) as {
+        data: {
+          requirement: {
+            title: string;
+            approvalStatus: string;
+            evidence: Array<{ id: string }>;
+          };
+        };
+      };
+      expect(editBody.data.requirement.title).toBe(
+        "Customer Email & Passkey Sign In",
+      );
+      expect(editBody.data.requirement.approvalStatus).toBe("pending");
+      expect(editBody.data.requirement.evidence[0]?.id).toBe(EV_ID);
+
+      // 3. Invalid edit payload -> 400 VALIDATION_ERROR
+      const badEditRes = await approveRequirement(
+        new Request("http://localhost/api/requirements", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "edit_details",
+            requirementId: REQ_ID,
+            title: "   ",
+          }),
+        }),
+      );
+      expect(badEditRes.status).toBe(400);
+
+      // 4. Superseded requirement action -> 409 CONFLICT
+      const supersededRes = await approveRequirement(
+        new Request("http://localhost/api/requirements", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            requirementId: REQ_SUPERSEDED_ID,
+            approvalStatus: "rejected",
+          }),
+        }),
+      );
+      expect(supersededRes.status).toBe(409);
+
+      // 5. Cross-user access -> 404 NOT_FOUND
+      activeUserId = OTHER_USER_ID;
+      const crossUserGet = await listRequirements(
+        new Request(`http://localhost/api/requirements?projectId=${PROJECT_ID}`),
+      );
+      expect(crossUserGet.status).toBe(404);
+      const crossUserPatch = await approveRequirement(
+        new Request("http://localhost/api/requirements", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            requirementId: REQ_ID,
+            approvalStatus: "approved",
+          }),
+        }),
+      );
+      expect(crossUserPatch.status).toBe(404);
+
+      // 6. Archived project -> 409 CONFLICT; DB outage -> 503 SERVICE_UNAVAILABLE
+      activeUserId = USER_ID;
+      projectStatus = "archived";
+      const archivedPatch = await approveRequirement(
+        new Request("http://localhost/api/requirements", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            requirementId: REQ_ID,
+            approvalStatus: "approved",
+          }),
+        }),
+      );
+      expect(archivedPatch.status).toBe(409);
+
+      simulateOutage = true;
+      const outageGet = await listRequirements(
+        new Request(`http://localhost/api/requirements?projectId=${PROJECT_ID}`),
+      );
+      expect(outageGet.status).toBe(503);
+      const outageBody = (await outageGet.json()) as {
+        error: { message: string };
+      };
+      expect(outageBody.error.message).not.toContain("public.requirements");
     } finally {
       consoleSpy.mockRestore();
     }

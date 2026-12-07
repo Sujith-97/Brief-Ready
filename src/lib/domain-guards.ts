@@ -65,6 +65,25 @@ export function canCreateChecklistTaskFromRequirement(
 }
 
 /**
+ * Only requirements explicitly approved by a developer belong to active
+ * approved project scope. Unclear/pending/needs_revision/rejected/superseded
+ * requirements are always excluded.
+ */
+export function isRequirementIncludedInApprovedScope(
+  requirement: Pick<Requirement, "approvalStatus">,
+): boolean {
+  return isRequirementDeveloperApproved(requirement);
+}
+
+export function getApprovedScopeRequirements<
+  T extends Pick<Requirement, "approvalStatus">,
+>(requirements: readonly T[]): T[] {
+  return requirements.filter((requirement) =>
+    isRequirementIncludedInApprovedScope(requirement),
+  );
+}
+
+/**
  * Business rule:
  * Incoming clarification responses remain unapplied until explicitly reviewed by a developer.
  */

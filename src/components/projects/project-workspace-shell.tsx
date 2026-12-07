@@ -13,12 +13,22 @@ import {
   MessageCircleQuestion,
   Pencil,
   PlusCircle,
+  RefreshCw,
   Save,
   ShieldCheck,
   X,
 } from "lucide-react";
 import { EmptyState } from "@/components/layout/empty-state";
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
+import { MissingInformationCard } from "@/components/requirements/MissingInformationCard";
+import { RequirementCard } from "@/components/requirements/RequirementCard";
+import {
+  buildRequirementReviewSummary,
+  formatRequirementEditNotice,
+  formatRequirementReviewNotice,
+  groupRequirementsByReviewStatus,
+  upsertReviewedRequirement,
+} from "@/components/requirements/review-helpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,10 +56,14 @@ import {
 } from "@/lib/validation";
 import type {
   ClientInstructionSourceType,
+  DeveloperApprovalStatus,
+  DeveloperReviewDecisionStatus,
+  MissingInformation,
   Project,
   ProjectDetailResult,
   ProjectSource,
   ProjectStatus,
+  Requirement,
 } from "@/types";
 import {
   buildPartialSourceUpdatePayload,
@@ -178,6 +192,30 @@ export function ProjectWorkspaceShell({
     Record<string, true>
   >({});
 
+  // Requirement review state
+  const [requirements, setRequirements] = React.useState<Requirement[]>([]);
+  const [missingInformation, setMissingInformation] = React.useState<
+    MissingInformation[]
+  >([]);
+  const [loadingRequirements, setLoadingRequirements] = React.useState(true);
+  const [requirementsLoadFeedback, setRequirementsLoadFeedback] = React.useState<
+    string | null
+  >(null);
+  const [requirementActionFeedback, setRequirementActionFeedback] =
+    React.useState<{
+      type: "error" | "info";
+      message: string;
+    } | null>(null);
+  const [requirementFilter, setRequirementFilter] = React.useState<
+    "all_active" | DeveloperApprovalStatus
+  >("all_active");
+  const [showSupersededHistory, setShowSupersededHistory] =
+    React.useState(false);
+  const [busyRequirementActions, setBusyRequirementActions] = React.useState<
+    Record<string, DeveloperReviewDecisionStatus | "edit_details">
+  >({});
+  const busyRequirementRef = React.useRef<Record<string, boolean>>({});
+
   // Starter analysis trigger state
   const [sourceText, setSourceText] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
@@ -189,6 +227,54 @@ export function ProjectWorkspaceShell({
     signature: string;
     idempotencyKey: string;
   } | null>(null);
+
+  const loadRequirements = React.useCallback(async () => {
+    setLoadingRequirements(true);
+    setRequirementsLoadFeedback(null);
+    try {
+      const response = await fetch(
+        `/api/requirements?projectId=${encodeURIComponent(projectId)}`,
+        {
+          cache: "no-store",
+        },
+      );
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: {
+          requirements?: Requirement[];
+          missingInformation?: MissingInformation[];
+        };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data) {
+        setRequirements([]);
+        setMissingInformation([]);
+        if (
+          response.status !== 401 &&
+          response.status !== 404 &&
+          response.status !== 503
+        ) {
+          setRequirementsLoadFeedback(
+            extractApiErrorMessage(
+              payload.error,
+              `Requirements lookup returned HTTP ${response.status}.`,
+            ),
+          );
+        }
+        return;
+      }
+
+      setRequirements(payload.data.requirements ?? []);
+      setMissingInformation(payload.data.missingInformation ?? []);
+    } catch {
+      setRequirementsLoadFeedback(
+        "Unable to load requirements from /api/requirements.",
+      );
+    } finally {
+      setLoadingRequirements(false);
+    }
+  }, [projectId]);
 
   const applyLoadedProject = React.useCallback((detail: ProjectDetailResult) => {
     setProject(detail.project);
@@ -247,10 +333,11 @@ export function ProjectWorkspaceShell({
     };
 
     void loadDetail();
+    void loadRequirements();
     return () => {
       active = false;
     };
-  }, [applyLoadedProject, projectId]);
+  }, [applyLoadedProject, loadRequirements, projectId]);
 
   const isArchived = project?.status === "archived";
   const aggregateSourceChars = sources.reduce(
@@ -692,9 +779,12 @@ export function ProjectWorkspaceShell({
         }${countNotice}`,
       });
 
-      const refreshResponse = await fetch(`/api/projects/${projectId}`, {
-        cache: "no-store",
-      });
+      const [refreshResponse] = await Promise.all([
+        fetch(`/api/projects/${projectId}`, {
+          cache: "no-store",
+        }),
+        loadRequirements(),
+      ]);
       if (refreshResponse.ok) {
         const refreshPayload = (await refreshResponse.json()) as {
           ok?: boolean;
@@ -713,6 +803,152 @@ export function ProjectWorkspaceShell({
       setSubmitting(false);
     }
   };
+
+  const handleRequirementDecision = async (
+    requirementId: string,
+    approvalStatus: DeveloperReviewDecisionStatus,
+    reviewerNotes: string | null,
+    clearNotes = false,
+  ) => {
+    if (!project || isArchived || busyRequirementRef.current[requirementId]) {
+      return;
+    }
+
+    setRequirementActionFeedback(null);
+    busyRequirementRef.current[requirementId] = true;
+    setBusyRequirementActions((prev) => ({
+      ...prev,
+      [requirementId]: approvalStatus,
+    }));
+
+    try {
+      const response = await fetch("/api/requirements", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "review",
+          requirementId,
+          approvalStatus,
+          reviewerNotes,
+          ...(clearNotes ? { clearNotes: true } : {}),
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { requirement?: Requirement };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.requirement) {
+        setRequirementActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Requirement review returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const updated = payload.data.requirement;
+      setRequirements((prev) => upsertReviewedRequirement(prev, updated));
+      setRequirementActionFeedback({
+        type: "info",
+        message: formatRequirementReviewNotice(updated),
+      });
+    } catch {
+      setRequirementActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/requirements.",
+      });
+    } finally {
+      delete busyRequirementRef.current[requirementId];
+      setBusyRequirementActions((prev) => {
+        const next = { ...prev };
+        delete next[requirementId];
+        return next;
+      });
+    }
+  };
+
+  const handleRequirementEdit = async (
+    requirementId: string,
+    updates: { title: string; description: string },
+  ) => {
+    if (!project || isArchived || busyRequirementRef.current[requirementId]) {
+      return;
+    }
+
+    const previous = requirements.find((item) => item.id === requirementId);
+    setRequirementActionFeedback(null);
+    busyRequirementRef.current[requirementId] = true;
+    setBusyRequirementActions((prev) => ({
+      ...prev,
+      [requirementId]: "edit_details",
+    }));
+
+    try {
+      const response = await fetch("/api/requirements", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "edit_details",
+          requirementId,
+          title: updates.title,
+          description: updates.description,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { requirement?: Requirement };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.requirement) {
+        const errorMessage = extractApiErrorMessage(
+          payload.error,
+          `Requirement update returned HTTP ${response.status}.`,
+        );
+        setRequirementActionFeedback({
+          type: "error",
+          message: errorMessage,
+        });
+        throw new Error(errorMessage);
+      }
+
+      const updated = payload.data.requirement;
+      setRequirements((prev) => upsertReviewedRequirement(prev, updated));
+      setRequirementActionFeedback({
+        type: "info",
+        message: formatRequirementEditNotice(
+          previous?.approvalStatus ?? updated.approvalStatus,
+          updated,
+        ),
+      });
+    } catch (error) {
+      if (error instanceof Error) {
+        throw error;
+      }
+      const message = "Failed to reach /api/requirements.";
+      setRequirementActionFeedback({
+        type: "error",
+        message,
+      });
+      throw new Error(message);
+    } finally {
+      delete busyRequirementRef.current[requirementId];
+      setBusyRequirementActions((prev) => {
+        const next = { ...prev };
+        delete next[requirementId];
+        return next;
+      });
+    }
+  };
+
+  const requirementSummary = buildRequirementReviewSummary(requirements);
+  const requirementGroups = groupRequirementsByReviewStatus(requirements);
 
   const statusBadge = project
     ? PROJECT_STATUS_BADGE[project.status]
@@ -733,7 +969,11 @@ export function ProjectWorkspaceShell({
               onClick={() => setActiveTab(tab.id)}
             >
               <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
+              <span>
+                {tab.id === "requirements" && requirements.length > 0
+                  ? `${tab.label} (${requirementSummary.activeTotal})`
+                  : tab.label}
+              </span>
             </Button>
           );
         })}
@@ -1274,11 +1514,295 @@ export function ProjectWorkspaceShell({
       ) : null}
 
       {activeTab === "requirements" ? (
-        <EmptyState
-          icon={ListChecks}
-          title="No requirements extracted for this project"
-          description="Confirmed requirements, unclear items, and separate missing decisions will appear here after analysis runs. Remember: AI Confirmed still requires developer approval."
-        />
+        <div className="space-y-6">
+          <Card>
+            <CardHeader className="space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle className="text-base">
+                    Requirement Review &amp; Approved Scope
+                  </CardTitle>
+                  <CardDescription>
+                    Review each requirement with its source evidence. AI
+                    Confirmed reflects extraction clarity only — only
+                    Developer Approved items enter approved project scope.
+                  </CardDescription>
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loadingRequirements}
+                  onClick={() => void loadRequirements()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{loadingRequirements ? "Loading..." : "Refresh"}</span>
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="secondary">
+                  Pending Review: {requirementSummary.pending}
+                </Badge>
+                <Badge variant="success">
+                  Approved Scope: {requirementSummary.approved}
+                </Badge>
+                <Badge variant="warning">
+                  Needs Revision: {requirementSummary.needsRevision}
+                </Badge>
+                <Badge variant="destructive">
+                  Rejected (Excluded): {requirementSummary.rejected}
+                </Badge>
+                {requirementSummary.superseded > 0 ? (
+                  <Badge variant="outline">
+                    Superseded History: {requirementSummary.superseded}
+                  </Badge>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {(
+                  [
+                    { id: "all_active", label: `Active Review (${requirementSummary.activeTotal})` },
+                    { id: "pending", label: `Pending (${requirementSummary.pending})` },
+                    { id: "approved", label: `Approved (${requirementSummary.approved})` },
+                    { id: "needs_revision", label: `Needs Revision (${requirementSummary.needsRevision})` },
+                    { id: "rejected", label: `Rejected (${requirementSummary.rejected})` },
+                    ...(requirementSummary.superseded > 0
+                      ? [
+                          {
+                            id: "superseded" as const,
+                            label: `Superseded (${requirementSummary.superseded})`,
+                          },
+                        ]
+                      : []),
+                  ] as Array<{
+                    id: "all_active" | DeveloperApprovalStatus;
+                    label: string;
+                  }>
+                ).map((option) => (
+                  <Button
+                    key={option.id}
+                    type="button"
+                    size="sm"
+                    variant={
+                      requirementFilter === option.id ? "default" : "outline"
+                    }
+                    onClick={() => setRequirementFilter(option.id)}
+                  >
+                    {option.label}
+                  </Button>
+                ))}
+              </div>
+            </CardHeader>
+
+            {requirementsLoadFeedback || requirementActionFeedback ? (
+              <CardContent className="pt-0 space-y-2">
+                {requirementsLoadFeedback ? (
+                  <p
+                    role="status"
+                    className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                  >
+                    {requirementsLoadFeedback}
+                  </p>
+                ) : null}
+                {requirementActionFeedback ? (
+                  <p
+                    role="status"
+                    className={`rounded-md border px-3 py-2 text-xs ${
+                      requirementActionFeedback.type === "error"
+                        ? "border-red-200 bg-red-50 text-red-800"
+                        : "border-blue-200 bg-blue-50 text-blue-800"
+                    }`}
+                  >
+                    {requirementActionFeedback.message}
+                  </p>
+                ) : null}
+              </CardContent>
+            ) : null}
+          </Card>
+
+          {loadingRequirements ? (
+            <Card>
+              <CardContent className="py-8 text-center text-xs text-muted-foreground">
+                Loading persisted requirements and evidence...
+              </CardContent>
+            </Card>
+          ) : requirements.length === 0 ? (
+            <EmptyState
+              icon={ListChecks}
+              title="No requirements extracted for this project"
+              description="Confirmed requirements, unclear items, and separate missing decisions will appear here after analysis runs. Remember: AI Confirmed still requires developer approval."
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setActiveTab("overview")}
+                >
+                  Go to Overview &amp; Input
+                </Button>
+              }
+            />
+          ) : requirementFilter === "all_active" ? (
+            <div className="space-y-8">
+              {(
+                [
+                  {
+                    key: "pending",
+                    title: "Pending Developer Review",
+                    description:
+                      "Newly extracted or materially edited requirements awaiting an approval decision.",
+                    items: requirementGroups.pending,
+                  },
+                  {
+                    key: "needs_revision",
+                    title: "Needs Revision",
+                    description:
+                      "Requirements flagged for clarification or rewrite before entering approved scope.",
+                    items: requirementGroups.needsRevision,
+                  },
+                  {
+                    key: "approved",
+                    title: "Approved Project Scope",
+                    description:
+                      "Requirements explicitly approved by the developer for implementation scope.",
+                    items: requirementGroups.approved,
+                  },
+                  {
+                    key: "rejected",
+                    title: "Rejected (Excluded from Scope)",
+                    description:
+                      "Unsuitable or out-of-scope requirements excluded from approved scope and readiness.",
+                    items: requirementGroups.rejected,
+                  },
+                ] as const
+              )
+                .filter((section) => section.items.length > 0)
+                .map((section) => (
+                  <section key={section.key} className="space-y-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border pb-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-foreground">
+                          {section.title} ({section.items.length})
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          {section.description}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-4">
+                      {section.items.map((requirement) => (
+                        <RequirementCard
+                          key={requirement.id}
+                          requirement={requirement}
+                          actionsDisabled={isArchived}
+                          busyAction={
+                            busyRequirementActions[requirement.id] ?? null
+                          }
+                          onApprovalDecision={handleRequirementDecision}
+                          onEditDetails={handleRequirementEdit}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ))}
+
+              {requirementGroups.superseded.length > 0 ? (
+                <section className="space-y-3 pt-2 border-t border-border">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-foreground">
+                        Superseded Historical Records (
+                        {requirementGroups.superseded.length})
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        Replaced during supersede_pending re-analysis runs;
+                        read-only historical context excluded from approved
+                        scope.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setShowSupersededHistory((prev) => !prev)
+                      }
+                    >
+                      {showSupersededHistory
+                        ? "Hide Superseded"
+                        : "Show Superseded"}
+                    </Button>
+                  </div>
+
+                  {showSupersededHistory ? (
+                    <div className="space-y-4">
+                      {requirementGroups.superseded.map((requirement) => (
+                        <RequirementCard
+                          key={requirement.id}
+                          requirement={requirement}
+                          actionsDisabled
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+            </div>
+          ) : (
+            (() => {
+              const filteredItems = requirements.filter(
+                (item) => item.approvalStatus === requirementFilter,
+              );
+              if (filteredItems.length === 0) {
+                return (
+                  <Card>
+                    <CardContent className="py-8 text-center text-xs text-muted-foreground">
+                      No requirements currently match the selected review status.
+                    </CardContent>
+                  </Card>
+                );
+              }
+              return (
+                <div className="space-y-4">
+                  {filteredItems.map((requirement) => (
+                    <RequirementCard
+                      key={requirement.id}
+                      requirement={requirement}
+                      actionsDisabled={isArchived}
+                      busyAction={
+                        busyRequirementActions[requirement.id] ?? null
+                      }
+                      onApprovalDecision={handleRequirementDecision}
+                      onEditDetails={handleRequirementEdit}
+                    />
+                  ))}
+                </div>
+              );
+            })()
+          )}
+
+          {missingInformation.length > 0 ? (
+            <section className="space-y-3 pt-4 border-t border-border">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">
+                  Identified Information Gaps ({missingInformation.length})
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Unresolved omissions captured separately so gaps never masquerade as confirmed requirements.
+                </p>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                {missingInformation.map((item) => (
+                  <MissingInformationCard key={item.id} item={item} />
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
       ) : null}
 
       {activeTab === "clarifications" ? (
