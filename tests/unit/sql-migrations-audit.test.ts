@@ -1,8 +1,52 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { CANONICAL_OUTER_WHITESPACE_CHARS } from "@/lib/validation";
 
 const MIGRATIONS_DIR = join(process.cwd(), "supabase", "migrations");
+
+function decodePgEscapeString(escapedBody: string): string {
+  let out = "";
+  let i = 0;
+  while (i < escapedBody.length) {
+    if (escapedBody[i] !== "\\") {
+      out += escapedBody[i];
+      i++;
+      continue;
+    }
+    const next = escapedBody[i + 1];
+    if (next === "t") {
+      out += "\t";
+      i += 2;
+    } else if (next === "n") {
+      out += "\n";
+      i += 2;
+    } else if (next === "r") {
+      out += "\r";
+      i += 2;
+    } else if (next === "f") {
+      out += "\f";
+      i += 2;
+    } else if (next === "b") {
+      out += "\b";
+      i += 2;
+    } else if (next === "u") {
+      const hex = escapedBody.slice(i + 2, i + 6);
+      if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+        throw new Error(`Invalid Unicode escape in PostgreSQL E-string near: ${escapedBody.slice(i, i + 8)}`);
+      }
+      out += String.fromCharCode(Number.parseInt(hex, 16));
+      i += 6;
+    } else if (next) {
+      // Postgres E'...' turns unknown \c (including \v!) into literal c
+      out += next;
+      i += 2;
+    } else {
+      throw new Error("Trailing backslash in PostgreSQL E-string literal.");
+    }
+  }
+  return out;
+}
 
 function readMigration(filename: string): string {
   return readFileSync(join(MIGRATIONS_DIR, filename), "utf8");
@@ -121,6 +165,9 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
   const greatestLeastFixSql = readMigration(
     "20261207000008_fix_analysis_run_greatest_least.sql",
   );
+  const sourceWriteRpcsSql = readMigration(
+    "20261207000009_project_source_write_rpcs.sql",
+  );
 
   it("keeps baseline untouched, orders migrations chronologically, and passes balanced SQL lexing", () => {
     expect(migrationFiles).toEqual([
@@ -133,6 +180,7 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       "20261207000006_security_and_transactional_remediation.sql",
       "20261207000007_role_grants_and_privilege_hardening.sql",
       "20261207000008_fix_analysis_run_greatest_least.sql",
+      "20261207000009_project_source_write_rpcs.sql",
     ]);
 
     for (const file of migrationFiles) {
@@ -685,7 +733,7 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       .replace(/\/\*[\s\S]*?\*\//g, "");
     expect(strippedFix).not.toMatch(/\b(grant|revoke|drop|alter|create table|create trigger|create policy)\b/i);
 
-    // Compute final active function definitions across all 9 chronological migrations
+    // Compute final active function definitions across all 10 chronological migrations
     const activeFunctions = new Map<string, string>();
     for (const file of migrationFiles) {
       const sql = readMigration(file);
@@ -699,11 +747,190 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       }
     }
 
-    expect(activeFunctions.size).toBe(20);
+    expect(activeFunctions.size).toBe(22);
+    expect(activeFunctions.has("public.create_project_source")).toBe(true);
+    expect(activeFunctions.has("public.update_project_source")).toBe(true);
     for (const [fnName, activeSql] of activeFunctions.entries()) {
       expect(activeSql, `${fnName} still uses invalid pg_catalog.greatest/least`).not.toMatch(
         /pg_catalog\.(greatest|least)\s*\(/i,
       );
     }
+  });
+
+  it("P4.2.2 (000009): enforces secure project_sources RPCs, canonical lock order, schema qualification, limits, dedup, provenance immutability, and 000007 ACLs", () => {
+    const extractFullFunction = (sql: string, fnName: string): string => {
+      const escaped = fnName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = sql.match(
+        new RegExp(
+          `create or replace function public\\.${escaped}\\([\\s\\S]*?\\$\\$[\\s\\S]*?\\$\\$;`,
+          "i",
+        ),
+      );
+      if (!match?.[0]) {
+        throw new Error(`Could not locate full definition of public.${fnName}`);
+      }
+      return match[0];
+    };
+
+    const createDef = extractFullFunction(sourceWriteRpcsSql, "create_project_source");
+    const updateDef = extractFullFunction(sourceWriteRpcsSql, "update_project_source");
+    const createBody = extractFunctionBody(sourceWriteRpcsSql, "create_project_source");
+    const updateBody = extractFunctionBody(sourceWriteRpcsSql, "update_project_source");
+
+    for (const [fnName, fullDef, body] of [
+      ["create_project_source", createDef, createBody],
+      ["update_project_source", updateDef, updateBody],
+    ] as const) {
+      expect(fullDef, `${fnName} must be SECURITY DEFINER`).toMatch(/security definer/i);
+      expect(fullDef, `${fnName} must pin search_path = ''`).toMatch(/set search_path = ''/i);
+      expect(body).toMatch(/v_user_id uuid := auth\.uid\(\)/i);
+      expect(body).toMatch(/\[UNAUTHORIZED\]/);
+      expect(body).toMatch(/\[VALIDATION_ERROR\]/);
+      expect(body).toMatch(/\[NOT_FOUND\][\s\S]*using errcode = 'P0002'/i);
+      expect(body).toMatch(/\[CONFLICT\]/);
+      expect(body).toMatch(/\[UNPROCESSABLE_ENTITY\]/);
+      expect(body).toMatch(/v_project\.status = 'archived'/i);
+
+      // Every catalog function call under search_path = '' must be pg_catalog-qualified
+      for (const catalogFn of [
+        "btrim",
+        "char_length",
+        "md5",
+        "count",
+        "sum",
+        "jsonb_build_object",
+      ]) {
+        const unqualifiedRegex = new RegExp(`(?<!pg_catalog\\.)\\b${catalogFn}\\s*\\(`, "i");
+        expect(body, `${fnName} has unqualified ${catalogFn}()`).not.toMatch(unqualifiedRegex);
+      }
+    }
+
+    // create_project_source: canonical projects lock -> dedup check -> limits -> insert
+    const createProjectLockIdx = createBody.search(/from public\.projects p[^;]*?for update/i);
+    const createDedupSelectIdx = createBody.search(/from public\.project_sources ps[\s\S]*?ps\.content_hash = v_content_hash/i);
+    const createCountIdx = createBody.search(/if v_existing_count >= 10 then/i);
+    const createCharsIdx = createBody.search(/if v_existing_chars \+ v_char_count > 180000 then/i);
+    const createInsertIdx = createBody.search(/insert into public\.project_sources/i);
+
+    expect(createProjectLockIdx).toBeGreaterThan(-1);
+    expect(createDedupSelectIdx).toBeGreaterThan(createProjectLockIdx);
+    expect(createCountIdx).toBeGreaterThan(createDedupSelectIdx);
+    expect(createCharsIdx).toBeGreaterThan(createCountIdx);
+    expect(createInsertIdx).toBeGreaterThan(createCharsIdx);
+    expect(createBody).toMatch(/pg_catalog\.md5\(v_raw_text\)/i);
+    expect(createBody).toMatch(/in \('transcript', 'document', 'email', 'note'\)/i);
+    expect(createBody).toMatch(/not between 1 and 140/i);
+    expect(createBody).toMatch(/v_char_count < 20 or v_char_count > 50000/i);
+    expect(createBody).toMatch(/'replayed',\s*true[\s\S]*'replayed',\s*false/i);
+
+    // update_project_source: canonical projects lock -> project_sources lock -> archived/provenance -> limits/collision -> update
+    const updateProjectLockIdx = updateBody.search(/from public\.projects p[^;]*?for update/i);
+    const updateSourceLockIdx = updateBody.search(/from public\.project_sources ps[^;]*?for update/i);
+    const updateProvenanceIdx = updateBody.search(/from public\.analysis_run_sources ars/i);
+    const updateEvidenceCheckIdx = updateBody.search(/from public\.requirement_evidence re/i);
+    const updateOtherCharsIdx = updateBody.search(/ps\.id <> v_source\.id[\s\S]*?if v_other_chars \+ v_next_char_count > 180000/i);
+    const updateStmtIdx = updateBody.search(/update public\.project_sources/i);
+
+    expect(updateProjectLockIdx).toBeGreaterThan(-1);
+    expect(updateSourceLockIdx).toBeGreaterThan(updateProjectLockIdx);
+    expect(updateProvenanceIdx).toBeGreaterThan(updateSourceLockIdx);
+    expect(updateEvidenceCheckIdx).toBeGreaterThan(updateProvenanceIdx);
+    expect(updateOtherCharsIdx).toBeGreaterThan(updateEvidenceCheckIdx);
+    expect(updateStmtIdx).toBeGreaterThan(updateOtherCharsIdx);
+    expect(updateBody).toMatch(/p_source_type is null and p_source_label is null and p_raw_text is null/i);
+    expect(updateBody).toMatch(/pg_catalog\.md5\(v_next_text\)/i);
+    expect(updateBody).toMatch(/v_next_char_count < 20 or v_next_char_count > 50000/i);
+
+    // Preserve 000007 ACLs: no direct table grants/DDL in 000009, postgres ownership, authenticated-only execute
+    const stripped0009 = sourceWriteRpcsSql
+      .replace(/--.*$/gm, "")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+
+    expect(stripped0009).not.toMatch(/\b(create table|create trigger|create policy|disable row level security)\b/i);
+    expect(stripped0009).not.toMatch(/\b(?:grant|revoke)\b[^;]*?\bon\s+(?:table\s+)?public\.project_sources\b/i);
+    expect(stripped0009).not.toMatch(/\bgrant\s+(?:execute|all)\b[^;]*?\bto\s+[^;]*\b(public|anon|service_role)\b/i);
+
+    expect(stripped0009).toMatch(
+      /alter function public\.create_project_source\(uuid, text, text, text\) owner to postgres;/i,
+    );
+    expect(stripped0009).toMatch(
+      /alter function public\.update_project_source\(uuid, text, text, text\) owner to postgres;/i,
+    );
+    expect(stripped0009).toMatch(
+      /revoke all on function public\.create_project_source\(uuid, text, text, text\) from public, anon, service_role;\s*grant execute on function public\.create_project_source\(uuid, text, text, text\) to authenticated;/i,
+    );
+    expect(stripped0009).toMatch(
+      /revoke all on function public\.update_project_source\(uuid, text, text, text\) from public, anon, service_role;\s*grant execute on function public\.update_project_source\(uuid, text, text, text\) to authenticated;/i,
+    );
+
+    // P4.2.4: Canonical outer whitespace normalization parity with TypeScript & JS String.prototype.trim()
+    for (const [fnName, body] of [
+      ["create_project_source", createBody],
+      ["update_project_source", updateBody],
+    ] as const) {
+      const trimConstMatch = body.match(/c_trim_chars\s+constant\s+text\s*:=\s*E'([^']*)';/);
+      expect(trimConstMatch?.[1], `${fnName} must declare c_trim_chars`).toBeTruthy();
+
+      const decodedSqlTrimChars = decodePgEscapeString(trimConstMatch![1]!);
+      expect(decodedSqlTrimChars).toBe(CANONICAL_OUTER_WHITESPACE_CHARS);
+      // Verify no unintended printable characters (e.g. from invalid \v escape in PostgreSQL E'...')
+      expect(decodedSqlTrimChars.trim()).toBe("");
+
+      // Zero 1-argument pg_catalog.btrim calls allowed in 000009; all calls must pass c_trim_chars
+      const btrimCalls: string[] = [];
+      let scanIdx = 0;
+      while (scanIdx < body.length) {
+        const hit = body.slice(scanIdx).search(/pg_catalog\.btrim\(/i);
+        if (hit === -1) break;
+        const callStart = scanIdx + hit;
+        const openParen = callStart + "pg_catalog.btrim".length;
+        let depth = 0;
+        let inStr = false;
+        let callEnd = openParen;
+        for (let k = openParen; k < body.length; k++) {
+          const ch = body[k];
+          if (inStr) {
+            if (ch === "'" && body[k + 1] === "'") {
+              k++;
+              continue;
+            }
+            if (ch === "'") inStr = false;
+            continue;
+          }
+          if (ch === "'") {
+            inStr = true;
+            continue;
+          }
+          if (ch === "(") depth++;
+          if (ch === ")") {
+            depth--;
+            if (depth === 0) {
+              callEnd = k + 1;
+              break;
+            }
+          }
+        }
+        btrimCalls.push(body.slice(callStart, callEnd));
+        scanIdx = callEnd;
+      }
+
+      expect(btrimCalls.length).toBe(3);
+      for (const callExpr of btrimCalls) {
+        expect(callExpr, `${fnName} must pass c_trim_chars to pg_catalog.btrim()`).toMatch(
+          /,\s*c_trim_chars\)$/,
+        );
+      }
+    }
+
+    // Verify canonical trimming executes BEFORE length checks and BEFORE md5 hashing
+    expect(createBody.search(/v_raw_text\s*:=\s*pg_catalog\.btrim\(/i)).toBeLessThan(
+      createBody.search(/pg_catalog\.md5\(v_raw_text\)/i),
+    );
+    expect(createBody.search(/v_raw_text\s*:=\s*pg_catalog\.btrim\(/i)).toBeLessThan(
+      createBody.search(/v_char_count\s*:=\s*pg_catalog\.char_length\(v_raw_text\)/i),
+    );
+    expect(updateBody.search(/v_next_text\s*:=\s*pg_catalog\.btrim\(/i)).toBeLessThan(
+      updateBody.search(/pg_catalog\.md5\(v_next_text\)/i),
+    );
   });
 });

@@ -11,6 +11,10 @@ import {
   paginationQuerySchema,
   uuidSchema,
 } from "./common";
+import {
+  createNormalizedSourceTextSchema,
+  normalizeSourceText,
+} from "./source-normalization";
 
 export const projectStatusSchema = z.enum(PROJECT_STATUSES);
 
@@ -35,33 +39,15 @@ export const clientInstructionSourceTypeSchema = z.enum(
 export const PROJECT_SOURCE_LABEL_MAX_LENGTH = 140;
 
 /**
- * Validates raw submitted source text without rewriting internal whitespace or
- * line structure: length bounds apply cleanly to the submitted text and its trimmed content.
+ * Canonically trims outer whitespace/line terminators before enforcing bounds
+ * while preserving all internal spaces, tabs, LF, and CRLF line structure intact
+ * to stay identical to `analysisSourceInputSchema` and SQL `000009`.
  */
-export const projectSourceRawTextSchema = z
-  .string()
-  .superRefine((value, ctx) => {
-    const trimmedLength = value.trim().length;
-    if (trimmedLength < MIN_SOURCE_TEXT_LENGTH) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.too_small,
-        minimum: MIN_SOURCE_TEXT_LENGTH,
-        type: "string",
-        inclusive: true,
-        message: `Provide at least ${MIN_SOURCE_TEXT_LENGTH} characters of source material.`,
-      });
-    }
-
-    if (value.length > MAX_SOURCE_TEXT_LENGTH) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.too_big,
-        maximum: MAX_SOURCE_TEXT_LENGTH,
-        type: "string",
-        inclusive: true,
-        message: `Source text must be at most ${MAX_SOURCE_TEXT_LENGTH} characters.`,
-      });
-    }
-  });
+export const projectSourceRawTextSchema = createNormalizedSourceTextSchema({
+  minLength: MIN_SOURCE_TEXT_LENGTH,
+  maxLength: MAX_SOURCE_TEXT_LENGTH,
+  minMessage: `Provide at least ${MIN_SOURCE_TEXT_LENGTH} characters of source material.`,
+});
 
 export const createProjectInputSchema = z
   .object({
@@ -183,15 +169,15 @@ export function checkProjectSourceLimits(
     };
   }
 
-  const trimmedLength = candidateRawText.trim().length;
-  if (trimmedLength < MIN_SOURCE_TEXT_LENGTH) {
+  const normalizedText = normalizeSourceText(candidateRawText);
+  if (normalizedText.length < MIN_SOURCE_TEXT_LENGTH) {
     return {
       ok: false,
       reason: `Provide at least ${MIN_SOURCE_TEXT_LENGTH} characters of source material.`,
     };
   }
 
-  if (candidateRawText.length > MAX_SOURCE_TEXT_LENGTH) {
+  if (normalizedText.length > MAX_SOURCE_TEXT_LENGTH) {
     return {
       ok: false,
       reason: `Each source may be at most ${MAX_SOURCE_TEXT_LENGTH} characters.`,
@@ -202,7 +188,7 @@ export function checkProjectSourceLimits(
     (sum, src) => sum + Math.max(0, src.charCount),
     0,
   );
-  const aggregateCharsAfter = existingAggregate + candidateRawText.length;
+  const aggregateCharsAfter = existingAggregate + normalizedText.length;
 
   if (aggregateCharsAfter > MAX_AGGREGATE_SOURCE_TEXT_LENGTH) {
     return {

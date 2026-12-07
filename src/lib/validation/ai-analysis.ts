@@ -11,6 +11,7 @@ import {
   requirementCategorySchema,
   requirementClassificationSchema,
 } from "./requirement";
+import { createNormalizedSourceTextSchema } from "./source-normalization";
 
 export const MAX_ANALYSIS_SOURCES = 10;
 export const MIN_SOURCE_TEXT_LENGTH = 20;
@@ -20,30 +21,22 @@ export const MAX_AGGREGATE_SOURCE_TEXT_LENGTH = 180_000;
 export const analysisRunStatusSchema = z.enum(ANALYSIS_RUN_STATUSES);
 export const reanalysisModeSchema = z.enum(REANALYSIS_MODES);
 
+const analysisNormalizedSourceTextSchema = createNormalizedSourceTextSchema({
+  minLength: MIN_SOURCE_TEXT_LENGTH,
+  maxLength: MAX_SOURCE_TEXT_LENGTH,
+  minMessage: "Provide at least 20 characters of brief material.",
+});
+
 export const analysisSourceInputSchema = z.object({
   sourceTempKey: nonEmptyStringSchema.max(60),
   sourceType: sourceTypeSchema.default("document"),
   sourceLabel: nonEmptyStringSchema.max(140),
-  sourceText: z
-    .string()
-    .trim()
-    .min(
-      MIN_SOURCE_TEXT_LENGTH,
-      "Provide at least 20 characters of brief material.",
-    )
-    .max(MAX_SOURCE_TEXT_LENGTH),
+  sourceText: analysisNormalizedSourceTextSchema,
 });
 
 export const runAnalysisRequestSchema = z.object({
   projectId: uuidSchema,
-  sourceText: z
-    .string()
-    .trim()
-    .min(
-      MIN_SOURCE_TEXT_LENGTH,
-      "Provide at least 20 characters of brief material.",
-    )
-    .max(MAX_SOURCE_TEXT_LENGTH),
+  sourceText: analysisNormalizedSourceTextSchema,
   sourceLabel: nonEmptyStringSchema.max(140).default("Client Input"),
   sourceType: sourceTypeSchema.default("document"),
   reanalysisMode: reanalysisModeSchema.default("append"),

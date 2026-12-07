@@ -1,6 +1,6 @@
 # BriefReady — Live Supabase Development Database State
 
-**Inspection Date:** `2026-12-07` (`UTC 13:02–13:05` live catalog inspection)
+**Inspection Date:** `2026-12-07` (Initial baseline `UTC 13:02–13:05`; updated post-Migration `000009` deployment & live verification `UTC 15:58–16:04`)
 **Target Project:** `Brief Ready Development`
 **Project Ref:** `ubgompdlvsubvhatafao`
 **Region:** `ap-northeast-2`
@@ -13,10 +13,10 @@
 
 This document separates verified live catalog evidence from migration intent and pending application work:
 
-- **Verified live database facts:** Directly observed via read-only `supabase projects list`, `supabase migration list --remote`, and read-only SQL queries against PostgreSQL system catalogs (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_namespace`, `pg_roles`, `information_schema.columns`, `supabase_migrations.schema_migrations`) on `ubgompdlvsubvhatafao`.
-- **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000008` (also exercised behavioral-live on `ubgompdlvsubvhatafao` in Phase 3.3.3).
-- **Application-level assumptions:** Next.js/TypeScript runtime usage expected in Phase 4 based on `src/types/database.ts`, Zod schemas in `src/lib/validation/`, and service stubs in `src/services/`.
-- **Unverified items:** End-to-end Next.js route persistence (`POST /api/analysis` and CRUD routes currently throw `501 NOT_IMPLEMENTED`) and live execution of service methods not yet wired to Supabase.
+- **Verified live database facts:** Directly observed via `supabase projects list`, `supabase migration list --remote`, `supabase db push --remote=ubgompdlvsubvhatafao`, and live SQL queries against PostgreSQL system catalogs (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_namespace`, `pg_roles`, `supabase_migrations.schema_migrations`) on `ubgompdlvsubvhatafao`.
+- **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000009` (with `000001`–`000008` verified live in Phase 3.3.3 and `000009` verified live in `P4.2.6`).
+- **Application-level assumptions:** Next.js/TypeScript runtime usage expected across Phase 4 based on `src/types/database.ts`, Zod schemas in `src/lib/validation/`, and service classes in `src/services/`.
+- **Unverified items:** Live authenticated Next.js App Router -> Supabase round-trip for `POST`/`PATCH /api/projects/[projectId]/sources` (`501 NOT_IMPLEMENTED` pending post-`000009` RPC wiring) and `POST /api/analysis` (`P4.4`).
 
 ---
 
@@ -55,7 +55,7 @@ All rows currently present in `ubgompdlvsubvhatafao` originate from the syntheti
 
 ## 2. Migration History (`0` Pending, `0` Discrepancy)
 
-Both `supabase migration list --remote` and `SELECT version, name FROM supabase_migrations.schema_migrations` confirm all `9` local migration files match remote applied history identically:
+Both `supabase migration list --remote` and `SELECT version, name FROM supabase_migrations.schema_migrations` confirm all `10` local migration files match remote applied history identically:
 
 | Version | Migration Name | Local File (`supabase/migrations/`) | Verified Local SHA-256 | Remote Status |
 | :--- | :--- | :--- | :--- | :--- |
@@ -68,6 +68,7 @@ Both `supabase migration list --remote` and `SELECT version, name FROM supabase_
 | `20261207000006` | `security_and_transactional_remediation` | [`20261207000006_security_and_transactional_remediation.sql`](../../supabase/migrations/20261207000006_security_and_transactional_remediation.sql) | `4d46b8bcf0f4795a8b77e9a1d209b76bf5102d63d311308f35e21be29582ab03` | Applied |
 | `20261207000007` | `role_grants_and_privilege_hardening` | [`20261207000007_role_grants_and_privilege_hardening.sql`](../../supabase/migrations/20261207000007_role_grants_and_privilege_hardening.sql) | `c0ce485c8b5b94a79e3abb93cda2d2bebf8e17e11e6c8db86dc6a796dbf6a58c` | Applied |
 | `20261207000008` | `fix_analysis_run_greatest_least` | [`20261207000008_fix_analysis_run_greatest_least.sql`](../../supabase/migrations/20261207000008_fix_analysis_run_greatest_least.sql) | `edf5f4d038f6c221ef7bb90f3a313e5c43f89453539a7c86a64624330699aa9c` | Applied |
+| `20261207000009` | `project_source_write_rpcs` | [`20261207000009_project_source_write_rpcs.sql`](../../supabase/migrations/20261207000009_project_source_write_rpcs.sql) | `3818b6bb61856b3edf2f2802470136814254041060578c31eac5b2fa74e3bce4` | Applied (`P4.2.6`) |
 
 ---
 
@@ -167,14 +168,16 @@ All `13` tables reside in schema `public`, are owned by `postgres`, have `relrow
 
 ---
 
-## 4. RPC & Database Function Inventory (`20` Functions in `public`)
+## 4. RPC & Database Function Inventory (`22` Functions in `public`)
 
-Live inspection confirms `20` functions exist in `public`, all owned by `postgres`, all configured with `SET search_path = ""`, and **zero** functions contain `pg_catalog.greatest` or `pg_catalog.least`.
+Live inspection confirms `22` functions exist in `public`, all owned by `postgres`, all configured with `SET search_path = ""`, and **zero** functions contain `pg_catalog.greatest` or `pg_catalog.least`.
 
-### 4.1 Client-Callable `SECURITY DEFINER` RPCs (`13` functions — `EXECUTE` granted only to `authenticated`)
+### 4.1 Client-Callable `SECURITY DEFINER` RPCs (`15` functions — `EXECUTE` granted only to `authenticated`)
 
 | Function | Exact Parameters & Defaults | Return Type | Volatility | `PUBLIC`/`anon`/`service_role` `EXECUTE` |
 | :--- | :--- | :--- | :---: | :---: |
+| `create_project_source` | `(p_project_id uuid, p_source_type text, p_source_label text, p_raw_text text)` | `jsonb` | `v` | `false` (`000009`) |
+| `update_project_source` | `(p_source_id uuid, p_source_type text DEFAULT NULL::text, p_source_label text DEFAULT NULL::text, p_raw_text text DEFAULT NULL::text)` | `project_sources` | `v` | `false` (`000009`) |
 | `claim_analysis_run` | `(p_project_id uuid, p_idempotency_key text, p_request_hash text, p_reanalysis_mode text DEFAULT 'append'::text, p_model_name text DEFAULT ''::text, p_prompt_versions jsonb DEFAULT '{}'::jsonb, p_sources jsonb DEFAULT '[]'::jsonb, p_lease_seconds integer DEFAULT 300)` | `jsonb` | `v` | `false` |
 | `renew_analysis_run_lease` | `(p_run_id uuid, p_claim_token uuid, p_attempt_number integer, p_extend_seconds integer DEFAULT 120)` | `timestamptz` | `v` | `false` |
 | `complete_analysis_run_persistence` | `(p_run_id uuid, p_claim_token uuid, p_attempt_number integer, p_analysis_summary text, p_requirements jsonb, p_missing_decisions jsonb DEFAULT '[]'::jsonb, p_clarification_questions jsonb DEFAULT '[]'::jsonb)` | `jsonb` | `v` | `false` |
@@ -269,17 +272,17 @@ Live inspection confirms `20` functions exist in `public`, all owned by `postgre
 
 ## 7. Application-to-Database Compatibility Findings
 
-### 7.1 `src/types/database.ts` Catalog Parity (`0` Schema Drift)
+### 7.1 `src/types/database.ts` Catalog Parity (Pending `000009` Type Generation / Update)
 
-Automated catalog comparison between the live database and [`src/types/database.ts`](../../src/types/database.ts) confirms:
+Baseline comparison against migrations `000001`–`000008` in [`src/types/database.ts`](../../src/types/database.ts) confirms:
 - **Tables & Columns:** All `13` tables and all `178` columns match 1:1 with `missing_in_ts = []` and `extra_in_ts = []`.
 - **Nullability & `Insert` Optionality:** `0` mismatches across all `13` `Row` and `Insert` definitions.
-- **RPC Names, Parameter Names, Defaults & Return Types:** All `13` client RPCs match live `pg_proc` parameter names, ordering, optionality defaults, and return types. Trigger functions (`6`) and `supersede_pending_requirements()` (`1`) are intentionally excluded from `Database["public"]["Functions"]`.
+- **RPC Names, Parameter Names, Defaults & Return Types:** All `13` pre-`000009` client RPCs match live `pg_proc`. Following `P4.2.6` deployment of Migration `000009`, `create_project_source` and `update_project_source` exist live on `ubgompdlvsubvhatafao` and will be added to `Database["public"]["Functions"]` when `SupabaseProjectService` replaces its `501` source-write placeholders. Trigger functions (`6`) and `supersede_pending_requirements()` (`1`) remain excluded from `Database["public"]["Functions"]`.
 
-### 7.2 Application Contract & Phase 4 Integration Discrepancies
+### 7.2 Application Contract & Phase 4 Integration Status
 
-1. **All backend services & route persistence remain `501` stubs:**
-   - Static inspection confirms `0` live `.from()` or `.rpc()` Supabase queries exist in `src/` yet. Every service class (`SupabaseProjectService`, `SupabaseRequirementService`, `SupabaseClarificationService`, `SupabaseBriefService`, `SupabaseChecklistService`, `SupabaseReadinessService`, `GeminiExtractionService`, `GeminiClassificationService`, `GeminiMissingInfoService`) currently throws `NotImplementedServiceError` (`501`).
+1. **Implemented (`P4.1`–`P4.2`) vs Pending (`P4.3+` & `501` RPC integration):**
+   - `SupabaseProjectService` (`src/services/project.service.ts`) implements Supabase SSR `projects` CRUD (`create`, `listProjectsPaginated`, `getProjectById`, `getProjectDetail`, `updateProject` with archive-only transitions) and `listProjectSources` (`SELECT` under RLS). `POST` and `PATCH` on `/api/projects/[projectId]/sources` and all downstream domains (`analysis`, `requirements`, `clarifications`, `brief`, `tasks`, `readiness`) still halt at `501 NOT_IMPLEMENTED` until their RPCs/workflows are wired cleanly.
 2. **`createSupabaseAdminClient()` incompatibility by design:**
    - [`src/lib/supabase/server.ts`](../../src/lib/supabase/server.ts) still exports `createSupabaseAdminClient()` (`SUPABASE_SERVICE_ROLE_KEY`), which receives `42501 permission denied for schema public` on all `public.*` tables and RPCs under `000007`. Currently it has `0` callers in `src/`; Phase 4 services must exclusively use `createSupabaseServerClient()`.
 3. **`createRequirementInputSchema` vs `create_requirement_with_evidence()` RPC:**
@@ -318,3 +321,37 @@ All database observations were gathered read-only against `ubgompdlvsubvhatafao`
 - Schema & catalog inspection: read-only SQL queries via `supabase db query --remote --read-only -o json` reading `pg_class`, `pg_namespace`, `pg_attribute`, `information_schema.columns`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_roles`, and `aclexplode(...)`.
 - Migration checksum check: `shasum -a 256 supabase/migrations/*.sql`
 - Application compatibility check: inspected [`src/types/database.ts`](../../src/types/database.ts), [`src/types/domain.ts`](../../src/types/domain.ts), [`src/types/enums.ts`](../../src/types/enums.ts), `src/lib/validation/*.ts`, `src/services/**/*.ts`, `src/app/api/**/route.ts`, and `src/lib/scoring/readiness.ts`.
+
+---
+
+## 10. Migration `000009` Deployment & Live Verification Log (`P4.2.6`, `2026-12-07`)
+
+### 10.1 Deployment Result
+- **Target Project Verified:** `Brief Ready Development` (`ref = ubgompdlvsubvhatafao`, region `ap-northeast-2`, PostgreSQL `17.12.0.002`).
+- **Command Executed:** `supabase db push --remote=ubgompdlvsubvhatafao --yes` (preceded by `--dry-run` confirming `20261207000009_project_source_write_rpcs.sql` was the sole pending migration).
+- **Result:** Exited `0`; `supabase migration list --remote` confirms all `10` migrations (`20261205000001`–`20261207000009`) match remote applied state (`0` pending).
+
+### 10.2 Live Catalog, Privilege & Runtime Checks Verified (`2026-12-07`)
+- **`public.create_project_source` & `public.update_project_source`:** Present in schema `public` with exact reviewed signatures, owned by `postgres`, `prosecdef = true`, `proconfig = ["search_path=\"\""]`, `raw_acl = ["postgres=X/postgres", "authenticated=X/postgres"]`; `EXECUTE` = `true` for `authenticated` and `false` for `public`, `anon`, and `service_role`.
+- **`public.project_sources` Privileges & Policies:** `authenticated` retains `SELECT` only (`INSERT`/`UPDATE`/`DELETE` = `false`); `public`, `anon`, and `service_role` remain `false` across all privileges; RLS policy `"Users can view their own project sources"` (`SELECT`, `{authenticated}`) unchanged. Total `public` catalog counts: `13` tables, `22` functions, `13` triggers, `118` constraints (`27` policies in `public`).
+- **PG 17 Canonical Trim Check:** `c_trim_chars` length `= 25`; vertical tab (`\u000b`), BOM (`\ufeff`), NBSP (`\u00a0`), Unicode spaces/line-separators, tabs, spaces, LF, and CRLF stripped from boundaries while preserving `'v'` and internal `\r\n\t  ` (`"val1\r\n\t  line2"`); whitespace-only empties to `""`; MD5 hash matches trimmed baseline.
+
+### 10.3 Live Behavioral & Concurrency Tests Passed (`9/9` Suites, Isolated `p426_*@example.test` Users)
+1. **ACLs (`anon` & `service_role`):** Blocked on `project_sources` table queries and both `000009` RPCs.
+2. **Direct DML Blocking (`authenticated`):** Direct `INSERT`/`UPDATE`/`DELETE` on `project_sources` failed with SQLSTATE `42501`.
+3. **Creation Validation & Ownership Isolation:** Valid creation returned `{ replayed: false, source }` matching stored row; invalid type (`'clarification'`), blank/tab/BOM/`>140` labels, `<20` trimmed text, `>50,000` text, and whitespace-only texts raised `[VALIDATION_ERROR]`; archived project rejected `[CONFLICT]`; cross-user access raised `P0002 [NOT_FOUND]` with zero `SELECT` disclosure.
+4. **Normalization & Deduplication Variants:** Space-, tab-, LF/CRLF-, and Unicode/BOM-padded variants resolved identically (`rawText === CORE_BODY`, `replayed: true`, same UUID); `50,000` trimmed chars with outer whitespace accepted cleanly.
+5. **10-Source Cap & Replay at Capacity:** `10` distinct sources admitted, replay of source #1 at `10/10` succeeded (`replayed: true`), and `11`th distinct source failed `[UNPROCESSABLE_ENTITY]`.
+6. **180,000-Char Limit & Update Subtraction:** `4 × 45,000` accepted (`180,000`), `5`th source failed `[UNPROCESSABLE_ENTITY]`, updating chunk #1 within `(others + new) <= 180,000` succeeded, and `45,001` failed `[UNPROCESSABLE_ENTITY]`.
+7. **Provenance & Hash Parity with `claim_analysis_run()`:** `claim_analysis_run()` (with omitted `contentHash`) reused `create_project_source`'s exact `project_sources.id` (`1` row total); `update_project_source` rejected edits with `[CONFLICT]` both immediately after `claim_analysis_run()` (`analysis_run_sources` link) and after `complete_analysis_run_persistence()` (adding `requirement_evidence` link).
+8. **Updates, Collisions & Archive Lockout:** Partial label/rawText updates, self-same updates, duplicate-tuple collisions (`[CONFLICT]`), and post-archive updates (`[CONFLICT]`) all passed.
+9. **True Concurrency Races (`Promise.all` over HTTP/PostgREST):**
+   - Count race (`8` seeded + `6` concurrent creates): `2` succeeded, `4` `[UNPROCESSABLE_ENTITY]`.
+   - Dedup race (`5` identical concurrent creates): `1` `replayed: false`, `4` `replayed: true`, zero `23505` errors.
+   - Char race (`135,000` seeded + `3 × 30,000` concurrent creates): `1` succeeded, `2` `[UNPROCESSABLE_ENTITY]`.
+   - `claim_analysis_run()` vs `update_project_source()` (`3` parallel race trials): `2` `claim`-first (`update` aborted `[CONFLICT]`), `1` `update`-first (committed safely before `claim`), zero `40P01` deadlocks.
+- **Scoped Cleanup & Retention Check:** All `4` temporary `p426_*@example.test` users (from incomplete + passing runs) and their child test rows were deleted in reverse FK dependency order, and post-cleanup inspection confirmed exact retained Phase 3.3.3 synthetic baseline counts (`auth.users=2`, `projects=2`, `project_sources=2`, `analysis_runs=3`, `analysis_run_sources=3`, `requirements=6`, `requirement_evidence=6`, `requirement_briefs=1`, `readiness_assessments=1`, `clarification_questions=1`, `clarification_responses=2`).
+
+### 10.4 Deviations from Initial Design Review (`migration-000009-review.md`) & Remaining Pending Work
+- **Implementation Deviations (Improvements Applied Prior to Push):** Used exact filename `20261207000009_project_source_write_rpcs.sql`; qualified `pg_catalog.count`, `pg_catalog.sum`, and `pg_catalog.jsonb_build_object` under `SET search_path = ''`; added `owner_id = v_user_id` to `update_project_source`'s duplicate check and `UPDATE ... WHERE`; upgraded single-arg `pg_catalog.btrim(text)` to canonical 25-char `pg_catalog.btrim(..., c_trim_chars)` matching JS `.trim()`.
+- **Remaining Pending Work:** Add `create_project_source` / `update_project_source` types to [`src/types/database.ts`](../../src/types/database.ts), replace the `501` placeholders on `POST`/`PATCH /api/projects/[projectId]/sources` (following Conditions 2–3 in [`docs/implementation/migration-000009-independent-review.md`](../implementation/migration-000009-independent-review.md)), update unit/route tests in [`tests/unit/project-service.test.ts`](../../tests/unit/project-service.test.ts), and apply follow-up direct-RPC hardening to `claim_analysis_run()` (`000008`) in a separate future migration prior to/with `P4.4`.
