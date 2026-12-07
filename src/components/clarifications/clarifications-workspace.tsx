@@ -59,6 +59,7 @@ export interface ClarificationsWorkspaceProps {
   missingInformation: MissingInformation[];
   serviceAvailable: boolean;
   initialStatusFilter?: "all" | "pending" | "answered" | "resolved";
+  onDataChange?: () => void;
   onNavigateToRequirement?: (requirementId: string) => void;
 }
 
@@ -120,6 +121,7 @@ export function ClarificationsWorkspace({
   missingInformation,
   serviceAvailable,
   initialStatusFilter = "all",
+  onDataChange,
   onNavigateToRequirement,
 }: ClarificationsWorkspaceProps) {
   const [clarifications, setClarifications] =
@@ -337,6 +339,24 @@ export function ClarificationsWorkspace({
     );
   }, [filteredClarifications, selectedId]);
 
+  const activeCreateProjectId = projectId ?? newProjectId;
+
+  const projectScopedRequirements = React.useMemo(() => {
+    if (!activeCreateProjectId) return requirements;
+    return requirements.filter((r) => r.projectId === activeCreateProjectId);
+  }, [requirements, activeCreateProjectId]);
+
+  const projectScopedMissingInfo = React.useMemo(() => {
+    if (!activeCreateProjectId) return missingInformation;
+    return missingInformation.filter((m) => m.projectId === activeCreateProjectId);
+  }, [missingInformation, activeCreateProjectId]);
+
+  React.useEffect(() => {
+    setReviewNotes("");
+    setResponderName("");
+    setResponseText("");
+  }, [selectedClarification?.id]);
+
   const hasActiveFilters =
     normalizedQuery.length > 0 ||
     statusFilter !== "all" ||
@@ -453,6 +473,7 @@ export function ClarificationsWorkspace({
         type: "success",
         message: "Clarification question added.",
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",
@@ -524,6 +545,7 @@ export function ClarificationsWorkspace({
         type: "success",
         message: "Response recorded and queued for developer review.",
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",
@@ -598,6 +620,7 @@ export function ClarificationsWorkspace({
               ? "Clarification response rejected."
               : "Clarification marked as needing follow-up.",
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",
@@ -834,7 +857,11 @@ export function ClarificationsWorkspace({
                 <Select
                   id="clar-project"
                   value={newProjectId}
-                  onChange={(e) => setNewProjectId(e.target.value)}
+                  onChange={(e) => {
+                    setNewProjectId(e.target.value);
+                    setNewRequirementId("");
+                    setNewMissingInfoId("");
+                  }}
                 >
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -853,7 +880,7 @@ export function ClarificationsWorkspace({
                 onChange={(e) => setNewRequirementId(e.target.value)}
               >
                 <option value="">None</option>
-                {requirements.map((req) => (
+                {projectScopedRequirements.map((req) => (
                   <option key={req.id} value={req.id}>
                     {req.code} · {req.title}
                   </option>
@@ -869,7 +896,7 @@ export function ClarificationsWorkspace({
                 onChange={(e) => setNewMissingInfoId(e.target.value)}
               >
                 <option value="">None</option>
-                {missingInformation.map((gap) => (
+                {projectScopedMissingInfo.map((gap) => (
                   <option key={gap.id} value={gap.id}>
                     {gap.title}
                   </option>

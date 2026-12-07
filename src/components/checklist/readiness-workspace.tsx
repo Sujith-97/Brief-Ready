@@ -47,6 +47,7 @@ export interface ReadinessWorkspaceProps {
   requirementsServiceAvailable: boolean;
   clarificationsServiceAvailable: boolean;
   checklistServiceAvailable: boolean;
+  onDataChange?: () => void;
   onNavigateRequirements?: (
     filter?: "all" | "confirmed" | "unclear" | "missing",
   ) => void;
@@ -93,6 +94,7 @@ export function ReadinessWorkspace({
   requirementsServiceAvailable,
   clarificationsServiceAvailable,
   checklistServiceAvailable,
+  onDataChange,
   onNavigateRequirements,
   onNavigateClarifications,
   onNavigateTab,
@@ -141,6 +143,7 @@ export function ReadinessWorkspace({
         type: "success",
         message: "Readiness assessment updated.",
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",

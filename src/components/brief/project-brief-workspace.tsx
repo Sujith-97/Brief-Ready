@@ -38,6 +38,7 @@ export interface ProjectBriefWorkspaceProps {
   requirements: Requirement[];
   missingInformation: MissingInformation[];
   clarifications: ClarificationQuestion[];
+  onDataChange?: () => void;
   onNavigateToSection?: (
     tab: "overview" | "requirements" | "clarifications",
   ) => void;
@@ -78,6 +79,7 @@ export function ProjectBriefWorkspace({
   requirements,
   missingInformation,
   clarifications,
+  onDataChange,
   onNavigateToSection,
 }: ProjectBriefWorkspaceProps) {
   const [brief, setBrief] = React.useState<RequirementBrief | null>(
@@ -252,6 +254,7 @@ export function ProjectBriefWorkspace({
         type: "success",
         message: `Generated project brief v${payload.data.brief.version}.`,
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",
@@ -331,6 +334,7 @@ export function ProjectBriefWorkspace({
         type: "success",
         message: "Brief section saved.",
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",

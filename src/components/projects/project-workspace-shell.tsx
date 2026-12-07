@@ -175,16 +175,21 @@ export function ProjectWorkspaceShell({
   const [savingProject, setSavingProject] = React.useState(false);
   const [editFeedback, setEditFeedback] = React.useState<string | null>(null);
 
+  const initializedSourceProjectIdRef = React.useRef<string | null>(
+    project ? project.id : null,
+  );
+
   React.useEffect(() => {
     if (project) {
       setEditName(project.name);
       setEditClientName(project.clientName ?? "");
       setEditSummary(project.summary);
-      if (!sourceText && project.rawInputText) {
+      if (initializedSourceProjectIdRef.current !== project.id) {
+        initializedSourceProjectIdRef.current = project.id;
         setSourceText(project.rawInputText);
       }
     }
-  }, [project, sourceText]);
+  }, [project]);
 
   const handleSaveProject = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -820,6 +825,7 @@ export function ProjectWorkspaceShell({
           serviceAvailable={overview.requirementsServiceAvailable}
           selectedRequirementId={focusedRequirementId}
           initialTypeFilter={reqFilter}
+          onDataChange={() => router.refresh()}
           onGoToOverview={() => setActiveTab("overview")}
         />
       ) : null}
@@ -835,6 +841,7 @@ export function ProjectWorkspaceShell({
           missingInformation={overview.missingInformation}
           serviceAvailable={overview.clarificationsServiceAvailable}
           initialStatusFilter={clarFilter}
+          onDataChange={() => router.refresh()}
           onNavigateToRequirement={(reqId) => {
             setFocusedRequirementId(reqId);
             setReqFilter("all");
@@ -852,6 +859,7 @@ export function ProjectWorkspaceShell({
           requirements={overview.requirements}
           missingInformation={overview.missingInformation}
           clarifications={overview.clarifications}
+          onDataChange={() => router.refresh()}
           onNavigateToSection={(tab) => setActiveTab(tab)}
         />
       ) : null}
@@ -864,6 +872,7 @@ export function ProjectWorkspaceShell({
           initialTasks={overview.checklistTasks}
           requirements={overview.requirements}
           serviceAvailable={overview.checklistServiceAvailable}
+          onDataChange={() => router.refresh()}
           onGoToRequirements={() => {
             setReqFilter("all");
             setActiveTab("requirements");
@@ -884,6 +893,7 @@ export function ProjectWorkspaceShell({
           requirementsServiceAvailable={overview.requirementsServiceAvailable}
           clarificationsServiceAvailable={overview.clarificationsServiceAvailable}
           checklistServiceAvailable={overview.checklistServiceAvailable}
+          onDataChange={() => router.refresh()}
           onNavigateRequirements={(filter = "all") => {
             setReqFilter(filter);
             setActiveTab("requirements");

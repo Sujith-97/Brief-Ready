@@ -40,6 +40,7 @@ export interface ChecklistWorkspaceProps {
   initialTasks: ChecklistTask[];
   requirements: Requirement[];
   serviceAvailable: boolean;
+  onDataChange?: () => void;
   onGoToRequirements?: () => void;
 }
 
@@ -84,6 +85,7 @@ export function ChecklistWorkspace({
   initialTasks,
   requirements,
   serviceAvailable,
+  onDataChange,
   onGoToRequirements,
 }: ChecklistWorkspaceProps) {
   const [tasks, setTasks] = React.useState<ChecklistTask[]>(initialTasks);
@@ -261,6 +263,7 @@ export function ChecklistWorkspace({
       setTasks((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",
@@ -328,6 +331,7 @@ export function ChecklistWorkspace({
         type: "success",
         message: "Checklist task added.",
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",

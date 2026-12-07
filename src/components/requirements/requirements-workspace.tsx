@@ -44,6 +44,7 @@ export interface RequirementsWorkspaceProps {
   serviceAvailable: boolean;
   selectedRequirementId?: string | null;
   initialTypeFilter?: "all" | "confirmed" | "unclear" | "missing";
+  onDataChange?: () => void;
   onGoToOverview?: () => void;
 }
 
@@ -85,6 +86,7 @@ export function RequirementsWorkspace({
   serviceAvailable,
   selectedRequirementId = null,
   initialTypeFilter = "all",
+  onDataChange,
   onGoToOverview,
 }: RequirementsWorkspaceProps) {
   const [requirements, setRequirements] = React.useState<Requirement[]>(initialRequirements);
@@ -97,6 +99,10 @@ export function RequirementsWorkspace({
   React.useEffect(() => {
     if (selectedRequirementId) {
       setExpandedId(selectedRequirementId);
+      setSearchQuery("");
+      setTypeFilter("all");
+      setCategoryFilter("all");
+      setApprovalFilter("all");
     }
   }, [selectedRequirementId]);
   const [updatingId, setUpdatingId] = React.useState<string | null>(null);
@@ -301,6 +307,7 @@ export function RequirementsWorkspace({
         type: "success",
         message: `Updated ${updated.code} review status to ${APPROVAL_LABELS[updated.approvalStatus]}.`,
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",
@@ -355,6 +362,7 @@ export function RequirementsWorkspace({
         type: "success",
         message: "Clarification question created.",
       });
+      onDataChange?.();
     } catch {
       setFeedback({
         type: "error",
