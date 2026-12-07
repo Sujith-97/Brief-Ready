@@ -16,7 +16,7 @@ This document separates verified live catalog evidence from migration intent and
 - **Verified live database facts:** Directly observed via `supabase projects list`, `supabase migration list --remote`, `supabase db push --remote=ubgompdlvsubvhatafao`, and live SQL queries against PostgreSQL system catalogs (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_namespace`, `pg_roles`, `supabase_migrations.schema_migrations`) on `ubgompdlvsubvhatafao`.
 - **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000011` (with `000001`–`000008` verified live in Phase 3.3.3, `000009` in `P4.2.6`, `000010` in `P4.8.1`, and `000011` in `P4.9`).
 - **Application-level assumptions:** Next.js/TypeScript runtime usage expected across Phase 4 based on `src/types/database.ts`, Zod schemas in `src/lib/validation/`, and service classes in `src/services/`.
-- **Unverified items:** Live authenticated Next.js App Router -> Supabase round-trip for `POST`/`PATCH /api/projects/[projectId]/sources` (`501 NOT_IMPLEMENTED` pending post-`000009` RPC wiring) and `POST /api/analysis` (`P4.4`).
+- **Unverified items:** Live end-to-end authenticated Next.js App Router round-trips and Playwright UI journeys against `ubgompdlvsubvhatafao` remain scheduled for `P4.11` (all `8` API route groups and `9` application services are now implemented and verified under unit/mocked-integration suites; `0` SQL migrations were required for `P4.10` because existing `readiness_assessments`, `compute_project_readiness_metrics()`, and `record_readiness_assessment()` already satisfy persistence and RLS invariants).
 
 ---
 
@@ -399,3 +399,10 @@ All database observations were gathered read-only against `ubgompdlvsubvhatafao`
   5. Manual `authenticated` `INSERT` referencing a `'pending'` requirement is rejected by trigger `enforce_checklist_requirement_approved`.
   6. Cross-user `authenticated` invocation of `generate_checklist_tasks_from_approved()` fails with `[NOT_FOUND]`.
   7. Rejecting the originating requirement (`approval_status = 'rejected'`) afterwards preserves both existing tasks (`count = 2`), keeps status updates and `DELETE` working under `authenticated` RLS, and leaves `0` leftover `p49_*` test users post-rollback.
+
+---
+
+## 13. `P4.10` Explainable Readiness Schema Reuse Assessment
+
+- **Zero Schema Migrations Required:** Reuses `public.readiness_assessments` (`score numeric(5,2)`, `status in ('not_ready', 'needs_clarification', 'partially_ready', 'ready')`, `is_brief_ready boolean`, `metrics jsonb`, `reasons jsonb`, `assessed_at timestamptz`, append-only via `SELECT`-only `authenticated` RLS), `public.compute_project_readiness_metrics(p_project_id)`, and `public.record_readiness_assessment(...)`.
+- **Application-Level Controls Added in `P4.10`:** `SupabaseReadinessService.assessProject()` enforces `409 CONFLICT` on `archived` projects (not checked in SQL `record_readiness_assessment()`), keeps `GET /api/readiness` non-mutating while comparing timestamps and normalized metrics/status/score for snapshot staleness, keeps `projects.status` distinct from `readiness_assessments.status` (no auto-promotion to `'ready'`), and validates explicit `'ready'` transitions on `PATCH /api/projects/[projectId]` against live readiness evaluation.

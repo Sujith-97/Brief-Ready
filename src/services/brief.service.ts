@@ -23,6 +23,7 @@ import type {
   Requirement,
   RequirementBrief,
 } from "@/types";
+import { computeBriefFreshness } from "@/lib/scoring/brief-freshness";
 import { clarificationService } from "./clarification.service";
 import { requirementService } from "./requirement.service";
 import {
@@ -572,16 +573,6 @@ function buildUnexpectedBriefRpcError(
   });
 }
 
-function setsDiffer(a: readonly string[], b: readonly string[]): boolean {
-  const setA = new Set(a);
-  const setB = new Set(b);
-  if (setA.size !== setB.size) return true;
-  for (const item of setA) {
-    if (!setB.has(item)) return true;
-  }
-  return false;
-}
-
 export class SupabaseBriefService
   extends SupabaseDomainService
   implements BriefService
@@ -713,44 +704,21 @@ export class SupabaseBriefService
     );
     for (const resp of respRows) this.assertOwnership(resp.owner_id, ctx);
 
-    const currentApprovedIds = reqRows
-      .filter((r) => r.approval_status === "approved")
-      .map((r) => r.id);
-    const snapshotApprovedSet = new Set(latest.approvedRequirementIds);
-    const currentApprovedSet = new Set(currentApprovedIds);
-
-    const newlyApprovedCount = currentApprovedIds.filter(
-      (id) => !snapshotApprovedSet.has(id),
-    ).length;
-    const removedFromApprovedCount = latest.approvedRequirementIds.filter(
-      (id) => !currentApprovedSet.has(id),
-    ).length;
-    const acceptedClarificationsAfterBriefCount = respRows.filter(
-      (r) =>
-        r.review_status === "approved" &&
-        Boolean(r.reviewed_at && r.reviewed_at > latest.generatedAt),
-    ).length;
-    const currentUnresolvedIds = missingRows
-      .filter(
-        (m) => m.status === "open" || m.status === "clarification_requested",
-      )
-      .map((m) => m.id);
-    const unresolvedMissingInfoChanged = setsDiffer(
-      currentUnresolvedIds,
-      latest.unresolvedMissingInfoIds,
-    );
-
-    const freshness: BriefFreshnessInfo = {
-      hasUpdatesSinceGenerated:
-        newlyApprovedCount > 0 ||
-        removedFromApprovedCount > 0 ||
-        acceptedClarificationsAfterBriefCount > 0 ||
-        unresolvedMissingInfoChanged,
-      newlyApprovedCount,
-      removedFromApprovedCount,
-      acceptedClarificationsAfterBriefCount,
-      unresolvedMissingInfoChanged,
-    };
+    const freshness: BriefFreshnessInfo = computeBriefFreshness({
+      brief: latest,
+      requirements: reqRows.map((row) => ({
+        id: row.id,
+        approvalStatus: row.approval_status,
+      })),
+      missingInformation: missingRows.map((row) => ({
+        id: row.id,
+        status: row.status,
+      })),
+      clarificationResponses: respRows.map((row) => ({
+        reviewStatus: row.review_status,
+        reviewedAt: row.reviewed_at,
+      })),
+    });
 
     return {
       brief: latest,

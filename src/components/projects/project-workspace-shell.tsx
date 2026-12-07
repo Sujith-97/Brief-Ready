@@ -27,6 +27,7 @@ import {
   formatBriefTimestamp,
 } from "@/components/brief/brief-helpers";
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
+import { buildReadinessTabBadgeLabel } from "@/components/checklist/readiness-helpers";
 import {
   ChecklistTask,
   type ChecklistTaskEditPayload,
@@ -105,6 +106,7 @@ import type {
   ProjectDetailResult,
   ProjectSource,
   ProjectStatus,
+  ReadinessReportResult,
   Requirement,
   RequirementBrief,
 } from "@/types";
@@ -354,6 +356,22 @@ export function ProjectWorkspaceShell({
   );
   const busyTaskRef = React.useRef<Record<string, boolean>>({});
 
+  // Explainable readiness & project lifecycle integration state
+  const [readinessReport, setReadinessReport] =
+    React.useState<ReadinessReportResult | null>(null);
+  const [loadingReadiness, setLoadingReadiness] = React.useState(true);
+  const [readinessLoadFeedback, setReadinessLoadFeedback] = React.useState<
+    string | null
+  >(null);
+  const [recalculatingReadiness, setRecalculatingReadiness] =
+    React.useState(false);
+  const [transitioningProjectLifecycle, setTransitioningProjectLifecycle] =
+    React.useState(false);
+  const [readinessActionFeedback, setReadinessActionFeedback] = React.useState<{
+    type: "error" | "info";
+    message: string;
+  } | null>(null);
+
   // Starter analysis trigger state
   const [sourceText, setSourceText] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
@@ -555,6 +573,47 @@ export function ProjectWorkspaceShell({
     }
   }, [projectId]);
 
+  const loadReadiness = React.useCallback(async () => {
+    setLoadingReadiness(true);
+    setReadinessLoadFeedback(null);
+    try {
+      const response = await fetch(
+        `/api/readiness?projectId=${encodeURIComponent(projectId)}`,
+        {
+          cache: "no-store",
+        },
+      );
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: ReadinessReportResult;
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data) {
+        setReadinessReport(null);
+        if (
+          response.status !== 401 &&
+          response.status !== 404 &&
+          response.status !== 503
+        ) {
+          setReadinessLoadFeedback(
+            extractApiErrorMessage(
+              payload.error,
+              `Readiness lookup returned HTTP ${response.status}.`,
+            ),
+          );
+        }
+        return;
+      }
+
+      setReadinessReport(payload.data);
+    } catch {
+      setReadinessLoadFeedback("Unable to load readiness from /api/readiness.");
+    } finally {
+      setLoadingReadiness(false);
+    }
+  }, [projectId]);
+
   const applyLoadedProject = React.useCallback((detail: ProjectDetailResult) => {
     setProject(detail.project);
     setSources(detail.sources);
@@ -616,6 +675,7 @@ export function ProjectWorkspaceShell({
     void loadClarifications();
     void loadBrief();
     void loadTasks();
+    void loadReadiness();
     return () => {
       active = false;
     };
@@ -623,6 +683,7 @@ export function ProjectWorkspaceShell({
     applyLoadedProject,
     loadBrief,
     loadClarifications,
+    loadReadiness,
     loadRequirements,
     loadTasks,
     projectId,
@@ -1076,6 +1137,7 @@ export function ProjectWorkspaceShell({
         loadClarifications(),
         loadBrief(),
         loadTasks(),
+        loadReadiness(),
       ]);
       if (refreshResponse.ok) {
         const refreshPayload = (await refreshResponse.json()) as {
@@ -1151,6 +1213,7 @@ export function ProjectWorkspaceShell({
       });
       void loadBrief();
       void loadTasks();
+      void loadReadiness();
     } catch {
       setRequirementActionFeedback({
         type: "error",
@@ -1223,6 +1286,7 @@ export function ProjectWorkspaceShell({
       });
       void loadBrief();
       void loadTasks();
+      void loadReadiness();
     } catch (error) {
       if (error instanceof Error) {
         throw error;
@@ -1352,6 +1416,7 @@ export function ProjectWorkspaceShell({
           "Clarification question saved as draft. Edit wording or mark it sent when ready.",
       });
       await loadClarifications();
+      void loadReadiness();
     } catch {
       setClarificationActionFeedback({
         type: "error",
@@ -1413,6 +1478,7 @@ export function ProjectWorkspaceShell({
             ? "Clarification question marked as sent externally."
             : "Clarification question updated.",
       });
+      void loadReadiness();
     } catch {
       setClarificationActionFeedback({
         type: "error",
@@ -1475,6 +1541,7 @@ export function ProjectWorkspaceShell({
           "Client response recorded in pending_review. Review it to accept, request follow-up, or reject.",
       });
       await loadClarifications();
+      void loadReadiness();
     } catch {
       setClarificationActionFeedback({
         type: "error",
@@ -1557,7 +1624,12 @@ export function ProjectWorkspaceShell({
         message: notice,
       });
 
-      await Promise.all([loadClarifications(), loadRequirements(), loadBrief()]);
+      await Promise.all([
+        loadClarifications(),
+        loadRequirements(),
+        loadBrief(),
+        loadReadiness(),
+      ]);
     } catch {
       setClarificationActionFeedback({
         type: "error",
@@ -1622,6 +1694,7 @@ export function ProjectWorkspaceShell({
         message: `Missing decision "${updated.title}" marked as ${updated.status.replaceAll("_", " ")}.`,
       });
       void loadBrief();
+      void loadReadiness();
     } catch {
       const message = "Failed to reach /api/clarifications.";
       setClarificationActionFeedback({ type: "error", message });
@@ -1687,6 +1760,7 @@ export function ProjectWorkspaceShell({
         message: `Generated project brief version v${generated.version} from approved requirements and accepted clarifications.`,
       });
       await loadBrief();
+      void loadReadiness();
     } catch {
       setBriefActionFeedback({
         type: "error",
@@ -1743,6 +1817,7 @@ export function ProjectWorkspaceShell({
         type: "info",
         message: `Saved section changes (v${updated.version}, last saved ${formatBriefTimestamp(updated.updatedAt)}).`,
       });
+      void loadReadiness();
     } catch {
       setBriefActionFeedback({
         type: "error",
@@ -1804,6 +1879,7 @@ export function ProjectWorkspaceShell({
             : `Brief v${updated.version} marked as ${BRIEF_STATUS_BADGE[updated.status].label}.`,
       });
       await loadBrief();
+      void loadReadiness();
     } catch {
       setBriefActionFeedback({
         type: "error",
@@ -1898,6 +1974,7 @@ export function ProjectWorkspaceShell({
             ? `Generated ${gen.createdCount} checklist task(s) from ${gen.eligibleApprovedCount} approved requirement(s) (${gen.skippedExistingCount} existing generated task(s) preserved).`
             : `All ${gen.eligibleApprovedCount} approved requirement(s) already have generated tasks (${gen.skippedExistingCount} preserved without duplicates).`,
       });
+      void loadReadiness();
     } catch {
       setTaskActionFeedback({
         type: "error",
@@ -1982,6 +2059,7 @@ export function ProjectWorkspaceShell({
         message: `Added developer-created task "${created.title}".`,
       });
       await loadTasks();
+      void loadReadiness();
     } catch {
       setTaskActionFeedback({
         type: "error",
@@ -2032,6 +2110,7 @@ export function ProjectWorkspaceShell({
         type: "info",
         message: `Task "${updated.title}" moved to ${updated.status.replaceAll("_", " ")}.`,
       });
+      void loadReadiness();
     } catch {
       setTaskActionFeedback({
         type: "error",
@@ -2084,6 +2163,7 @@ export function ProjectWorkspaceShell({
         type: "info",
         message: `Saved edits for "${updated.title}".`,
       });
+      void loadReadiness();
     } catch {
       setTaskActionFeedback({
         type: "error",
@@ -2135,6 +2215,7 @@ export function ProjectWorkspaceShell({
         type: "info",
         message: "Checklist task deleted.",
       });
+      void loadReadiness();
     } catch {
       setTaskActionFeedback({
         type: "error",
@@ -2150,9 +2231,113 @@ export function ProjectWorkspaceShell({
     }
   };
 
+  const handleRecalculateReadiness = async () => {
+    if (!project || isArchived || recalculatingReadiness) return;
+
+    setReadinessActionFeedback(null);
+    setRecalculatingReadiness(true);
+    try {
+      const response = await fetch("/api/readiness", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId }),
+      });
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: ReadinessReportResult;
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data) {
+        setReadinessActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Readiness calculation returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const nextReport = payload.data;
+      setReadinessReport(nextReport);
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: nextReport.project.status,
+              readinessScore: nextReport.project.readinessScore,
+            }
+          : prev,
+      );
+      setReadinessActionFeedback({
+        type: "info",
+        message: `Saved readiness snapshot (${nextReport.assessment.status.replaceAll("_", " ")}, ${nextReport.assessment.score}%).`,
+      });
+    } catch {
+      setReadinessActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/readiness.",
+      });
+    } finally {
+      setRecalculatingReadiness(false);
+    }
+  };
+
+  const handleProjectLifecycleStatusChange = async (
+    nextStatus: "ready" | "in_review",
+  ) => {
+    if (!project || isArchived || transitioningProjectLifecycle) return;
+
+    setReadinessActionFeedback(null);
+    setTransitioningProjectLifecycle(true);
+    try {
+      const response = await fetch(`/api/projects/${projectId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { project?: Project };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.project) {
+        setReadinessActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Project status update returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const updatedProject = payload.data.project;
+      setProject(updatedProject);
+      setReadinessActionFeedback({
+        type: "info",
+        message:
+          updatedProject.status === "ready"
+            ? "Project lifecycle status updated to Brief Ready."
+            : "Project returned to In Review lifecycle status.",
+      });
+      await loadReadiness();
+    } catch {
+      setReadinessActionFeedback({
+        type: "error",
+        message: "Failed to update project status via /api/projects.",
+      });
+    } finally {
+      setTransitioningProjectLifecycle(false);
+    }
+  };
+
   const statusBadge = project
     ? PROJECT_STATUS_BADGE[project.status]
     : null;
+  const readinessTabBadge = buildReadinessTabBadgeLabel(readinessReport);
 
   return (
     <div className="space-y-6">
@@ -2166,7 +2351,12 @@ export function ProjectWorkspaceShell({
               type="button"
               size="sm"
               variant={isActive ? "default" : "ghost"}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                setActiveTab(tab.id);
+                if (tab.id === "readiness") {
+                  void loadReadiness();
+                }
+              }}
             >
               <Icon className="h-3.5 w-3.5" />
               <span>
@@ -2179,7 +2369,9 @@ export function ProjectWorkspaceShell({
                       ? `${tab.label} (v${brief.version})`
                       : tab.id === "checklist" && checklistSummary.total > 0
                         ? `${tab.label} (${checklistSummary.doneCount}/${checklistSummary.total})`
-                        : tab.label}
+                        : tab.id === "readiness" && readinessTabBadge
+                          ? `${tab.label} (${readinessTabBadge})`
+                          : tab.label}
               </span>
             </Button>
           );
@@ -4229,7 +4421,24 @@ export function ProjectWorkspaceShell({
         </div>
       ) : null}
 
-      {activeTab === "readiness" ? <ReadinessPanel assessment={null} /> : null}
+      {activeTab === "readiness" ? (
+        <ReadinessPanel
+          report={readinessReport}
+          projectStatus={project?.status}
+          loading={loadingReadiness}
+          recalculating={recalculatingReadiness}
+          transitioningProjectStatus={transitioningProjectLifecycle}
+          error={readinessLoadFeedback}
+          actionFeedback={readinessActionFeedback}
+          isArchived={isArchived}
+          onRecalculate={handleRecalculateReadiness}
+          onNavigateTab={(tab) => setActiveTab(tab)}
+          onMarkProjectReady={() => handleProjectLifecycleStatusChange("ready")}
+          onReopenProjectReview={() =>
+            handleProjectLifecycleStatusChange("in_review")
+          }
+        />
+      ) : null}
     </div>
   );
 }

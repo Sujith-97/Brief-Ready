@@ -19,11 +19,11 @@ export async function GET(request: Request) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const assessment = await readinessService.assessProject(
+    const report = await readinessService.getReadiness(
       createServiceContext(auth, requestId),
       queryResult.projectId,
     );
-    return apiSuccess({ assessment }, 200, requestId);
+    return apiSuccess(report, 200, requestId);
   } catch (error) {
     return handleRouteError(error, requestId);
   }
@@ -43,11 +43,11 @@ export async function POST(request: Request) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const assessment = await readinessService.assessProject(
+    const report = await readinessService.assessProject(
       createServiceContext(auth, requestId),
       bodyResult.data.projectId,
     );
-    return apiSuccess({ assessment }, 200, requestId);
+    return apiSuccess(report, 200, requestId);
   } catch (error) {
     return handleRouteError(error, requestId);
   }

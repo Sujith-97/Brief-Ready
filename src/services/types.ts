@@ -12,8 +12,9 @@ import type {
   AnalysisRunResultSummary,
   AnalysisRunSource,
   AnalysisRunSourceSnapshot,
-  ChecklistTask,
+  BriefFreshnessInfo,
   BriefStatus,
+  ChecklistTask,
   ClarificationQuestion,
   ClarificationResponse,
   CompletedAnalysisRunResponseData,
@@ -24,7 +25,7 @@ import type {
   ProjectListResult,
   ProjectSource,
   PublicAnalysisRunState,
-  ReadinessAssessment,
+  ReadinessReportResult,
   ReanalysisMode,
   Requirement,
   RequirementBrief,
@@ -169,13 +170,7 @@ export interface BriefVersionInfo {
   updatedAt: string;
 }
 
-export interface BriefFreshnessInfo {
-  hasUpdatesSinceGenerated: boolean;
-  newlyApprovedCount: number;
-  removedFromApprovedCount: number;
-  acceptedClarificationsAfterBriefCount: number;
-  unresolvedMissingInfoChanged: boolean;
-}
+export type { BriefFreshnessInfo } from "@/types";
 
 export interface BriefSummaryResult {
   brief: RequirementBrief | null;
@@ -436,10 +431,14 @@ export interface AnalysisOrchestrationService {
 }
 
 export interface ReadinessService {
+  getReadiness(
+    ctx: ServiceContext,
+    projectId: string,
+  ): Promise<ReadinessReportResult>;
   assessProject(
     ctx: ServiceContext,
     projectId: string,
-  ): Promise<ReadinessAssessment>;
+  ): Promise<ReadinessReportResult>;
 }
 
 export interface ExtractionInput {

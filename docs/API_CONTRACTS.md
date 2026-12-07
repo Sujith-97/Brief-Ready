@@ -61,7 +61,7 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | `/api/clarifications` | `GET`, `POST`, `PATCH` | `uuidSchema`, `clarificationPostActionSchema`, `clarificationPatchActionSchema` | Implemented (`P4.7`: SSR project-scoped `GET` with hydrated questions/responses & missing info; strict `POST` draft question creation & `pending_review` response recording; discriminated `PATCH` for question editing/`draft -> sent`, missing-info status management, & atomic `review_clarification_response_atomic` review) |
 | `/api/brief` | `GET`, `POST`, `PATCH` | `uuidSchema`, `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Implemented (`P4.8`: SSR project-scoped `GET` with version history & scope-freshness status; deterministic `POST` via `create_requirement_brief_version` strictly filtered to approved requirements & accepted clarifications with explicit `confirmRegenerate` guard; `PATCH` via `update_requirement_brief_section` + `finalized` immutability) |
 | `/api/tasks` | `GET`, `POST`, `PATCH`, `DELETE` | `uuidSchema`, `checklistPostActionSchema`, `createChecklistTaskInputSchema`, `generateChecklistTasksInputSchema`, `updateChecklistTaskInputSchema`, `deleteChecklistTaskInputSchema` | Implemented (`P4.9`: SSR project-scoped `GET` hydrated with requirement code/title/approval status; deterministic batch `POST` via `generate_checklist_tasks_from_approved` (`201`/`200` `meta.replayed`) + manual task creation strictly linked to approved requirements; `PATCH` status/content/assignee/dueDate updates; `DELETE` task removal) |
-| `/api/readiness` | `GET`, `POST` | `uuidSchema`, `readinessRequestSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
+| `/api/readiness` | `GET`, `POST` | `uuidSchema`, `readinessRequestSchema` | Implemented (`P4.10`: non-mutating 5-dimension `GET` with snapshot staleness detection; `POST` persists via `record_readiness_assessment` & syncs `projects.readiness_score`; `PATCH /api/projects/[projectId]` validates transitions to `ready` against live readiness) |
 
 ---
 
@@ -266,3 +266,34 @@ Supports two strictly validated developer actions (selected via optional `action
 
 - **Input:** `?taskId=<uuid>` query parameter or `{ taskId }` JSON body (`deleteChecklistTaskInputSchema`).
 - Verifies task ownership (`404`), blocks archived projects (`409`), deletes via RLS, and returns `{ deletedTaskId, projectId }` (`200 OK`).
+
+---
+
+## Explainable Readiness & Project Lifecycle Contracts (`/api/readiness`)
+
+All requests require an authenticated Supabase SSR session (`401 UNAUTHORIZED`) and project ownership (`404 NOT_FOUND`).
+
+### Readiness Dimensions & Persisted Status Enum
+
+- Evaluates `5` deterministic dimensions from persisted database records under user RLS (never calling Gemini):
+  1. `requirementApproval` (`45` pts): active denominator (`approval_status NOT IN ('rejected', 'superseded')`); rejected and superseded items are reported separately.
+  2. `missingInformation` (`20` pts): distinguishes blocking missing decisions (`critical` / `high`, or `open` / active-linked `medium` gaps) from low/unlinked informational gaps (`ADVISORY_MISSING_INFORMATION` warning).
+  3. `clarificationReview` (`15` pts): `pending_review` / `needs_followup` responses always block readiness and never act as accepted evidence; open questions without replies surface as warnings rather than blindly blocking unrelated work.
+  4. `checklistCoverage` (`10` pts): checks approved requirements without linked `checklist_tasks`; reports task execution counts (`todo`, `in_progress`, `blocked`, `done`) and stale non-approved requirement links without equating task completion with scope approval.
+  5. `projectBrief` (`10` pts): verifies brief existence, status (`draft | ready_for_review | finalized`), and shared `computeBriefFreshness()` freshness (`PROJECT_BRIEF_MISSING` and `PROJECT_BRIEF_STALE` block readiness; `draft` warns).
+- Uses the persisted `readiness_assessments` status enum (`not_ready | needs_clarification | partially_ready | ready`). When any hard blocker exists, the weighted score is capped at `<= 69` (`<= 95` on warning-only partial states) so weighted points never conceal unresolved blockers.
+
+### `GET /api/readiness?projectId=<uuid>`
+
+- Strictly **non-mutating**: queries live workflow tables, invokes read-only `compute_project_readiness_metrics(p_project_id)`, reads the latest `readiness_assessments` row, and computes snapshot freshness (`snapshot: { hasPersistedAssessment, isStale, staleReasons, lastAssessedAt, lastRecordedStatus, lastRecordedScore, latestDataChangeAt }`).
+- Allowed on both active and `archived` projects (returns `{ project, assessment, snapshot }`, `200 OK`).
+
+### `POST /api/readiness`
+
+- **Body (`readinessRequestSchema` `.strict()`):** `{ projectId }`.
+- Rejects `archived` projects (`409 CONFLICT`), computes live 5-dimension readiness, persists an immutable snapshot via `record_readiness_assessment()` (updating `projects.readiness_score`), does **not** auto-promote `in_review` projects to `ready`, and demotes `projects.status` `ready -> in_review` if readiness regressed (`!isBriefReady`). Returns `{ project, assessment, snapshot }` (`200 OK`).
+
+### Project Lifecycle Integration (`PATCH /api/projects/[projectId]`)
+
+- AI runs, requirement approvals, task completions, and readiness assessments never auto-promote a project to `ready` and never unarchive an `archived` project.
+- Explicit developer transitions to `status: "ready"` validate live readiness (rejecting `draft` or unready states with `422 UNPROCESSABLE_ENTITY` and `analyzing` / `archived` with `409 CONFLICT`), persist a fresh snapshot if unsaved/stale, and only then update `projects.status = 'ready'`. Developer reopening `ready -> in_review` is permitted.

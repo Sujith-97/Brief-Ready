@@ -221,6 +221,14 @@ export interface BriefSectionData {
   sourceRequirementIds: string[];
 }
 
+export interface BriefFreshnessInfo {
+  hasUpdatesSinceGenerated: boolean;
+  newlyApprovedCount: number;
+  removedFromApprovedCount: number;
+  acceptedClarificationsAfterBriefCount: number;
+  unresolvedMissingInfoChanged: boolean;
+}
+
 export interface RequirementBrief {
   id: string;
   projectId: string;
@@ -257,12 +265,32 @@ export interface ChecklistTask {
   updatedAt: string;
 }
 
+export type ReadinessDimensionKey =
+  | "requirement_approval"
+  | "missing_information"
+  | "clarification_review"
+  | "checklist_coverage"
+  | "project_brief";
+
+export type ReadinessDimensionHealth = "blocked" | "warning" | "pass";
+
+export type ReadinessWorkspaceTab =
+  | "overview"
+  | "requirements"
+  | "clarifications"
+  | "brief"
+  | "checklist"
+  | "readiness";
+
 export interface ReadinessReason {
   code: string;
   severity: ReadinessReasonSeverity;
   title: string;
   detail: string;
   affectedCount?: number;
+  dimension?: ReadinessDimensionKey;
+  targetTab?: ReadinessWorkspaceTab;
+  targetIds?: string[];
 }
 
 export interface ReadinessMetrics {
@@ -419,4 +447,142 @@ export interface ReadinessAssessment {
   metrics: ReadinessMetrics;
   reasons: ReadinessReason[];
   assessedAt: string;
+}
+
+export interface ReadinessNextAction {
+  id: string;
+  priority: "blocker" | "recommended";
+  dimension: ReadinessDimensionKey;
+  title: string;
+  detail: string;
+  targetTab: ReadinessWorkspaceTab;
+  affectedIds: string[];
+}
+
+export interface ReadinessScoreComponent {
+  key: ReadinessDimensionKey;
+  label: string;
+  earned: number;
+  max: number;
+  detail: string;
+}
+
+export interface ReadinessScoreBreakdown {
+  formulaVersion: "v1_explainable_weighted_capped";
+  rawScore: number;
+  cappedScore: number;
+  blockerCapApplied: boolean;
+  blockerCeiling: number | null;
+  components: ReadinessScoreComponent[];
+}
+
+export interface ReadinessRequirementApprovalDimension {
+  status: ReadinessDimensionHealth;
+  activeTotal: number;
+  approvedCount: number;
+  pendingCount: number;
+  needsRevisionCount: number;
+  rejectedCount: number;
+  supersededCount: number;
+  confirmedActiveCount: number;
+  unclearActiveCount: number;
+  approvedIds: string[];
+  pendingIds: string[];
+  needsRevisionIds: string[];
+  rejectedIds: string[];
+  supersededIds: string[];
+}
+
+export interface ReadinessMissingInformationDimension {
+  status: ReadinessDimensionHealth;
+  total: number;
+  openCount: number;
+  clarificationRequestedCount: number;
+  resolvedCount: number;
+  dismissedCount: number;
+  blockingCount: number;
+  informationalCount: number;
+  criticalOpenCount: number;
+  highOpenCount: number;
+  mediumOpenCount: number;
+  lowOpenCount: number;
+  blockingIds: string[];
+  informationalIds: string[];
+}
+
+export interface ReadinessClarificationReviewDimension {
+  status: ReadinessDimensionHealth;
+  totalQuestions: number;
+  draftQuestionsCount: number;
+  awaitingResponseQuestionsCount: number;
+  answeredPendingReviewQuestionsCount: number;
+  totalResponses: number;
+  pendingReviewResponsesCount: number;
+  needsFollowupResponsesCount: number;
+  acceptedResponsesCount: number;
+  rejectedResponsesCount: number;
+  pendingResponseIds: string[];
+  awaitingQuestionIds: string[];
+}
+
+export interface ReadinessChecklistCoverageDimension {
+  status: ReadinessDimensionHealth;
+  approvedRequirementsCount: number;
+  coveredApprovedRequirementCount: number;
+  uncoveredApprovedRequirementCount: number;
+  uncoveredApprovedRequirementIds: string[];
+  totalTasks: number;
+  completedTasksCount: number;
+  inProgressTasksCount: number;
+  blockedTasksCount: number;
+  todoTasksCount: number;
+  staleRequirementTaskCount: number;
+  staleTaskIds: string[];
+}
+
+export interface ReadinessProjectBriefDimension {
+  status: ReadinessDimensionHealth;
+  exists: boolean;
+  briefId: string | null;
+  version: number | null;
+  briefStatus: BriefStatus | null;
+  isStale: boolean;
+  freshness: BriefFreshnessInfo | null;
+}
+
+export interface ReadinessDimensions {
+  requirementApproval: ReadinessRequirementApprovalDimension;
+  missingInformation: ReadinessMissingInformationDimension;
+  clarificationReview: ReadinessClarificationReviewDimension;
+  checklistCoverage: ReadinessChecklistCoverageDimension;
+  projectBrief: ReadinessProjectBriefDimension;
+}
+
+export interface ExplainableReadinessAssessment extends ReadinessAssessment {
+  dimensions: ReadinessDimensions;
+  blockers: ReadinessReason[];
+  warnings: ReadinessReason[];
+  passingChecks: ReadinessReason[];
+  nextSteps: ReadinessNextAction[];
+  scoreBreakdown: ReadinessScoreBreakdown;
+}
+
+export interface ReadinessSnapshotFreshness {
+  hasPersistedAssessment: boolean;
+  isStale: boolean;
+  staleReasons: string[];
+  lastAssessedAt: string | null;
+  lastRecordedStatus: ReadinessStatus | null;
+  lastRecordedScore: number | null;
+  latestDataChangeAt: string | null;
+}
+
+export interface ReadinessReportResult {
+  project: {
+    id: string;
+    status: ProjectStatus;
+    readinessScore: number | null;
+  };
+  assessment: ExplainableReadinessAssessment;
+  snapshot: ReadinessSnapshotFreshness;
 }

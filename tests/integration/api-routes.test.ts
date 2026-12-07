@@ -13,11 +13,15 @@ import {
   POST as createClarification,
 } from "@/app/api/clarifications/route";
 import { GET as listProjects, POST as createProject } from "@/app/api/projects/route";
+import { PATCH as updateProjectRoute } from "@/app/api/projects/[projectId]/route";
 import {
   PATCH as patchProjectSource,
   POST as createProjectSourceRoute,
 } from "@/app/api/projects/[projectId]/sources/route";
-import { GET as getReadiness } from "@/app/api/readiness/route";
+import {
+  GET as getReadiness,
+  POST as assessReadiness,
+} from "@/app/api/readiness/route";
 import { GET as listRequirements, PATCH as approveRequirement } from "@/app/api/requirements/route";
 import {
   DELETE as deleteTask,
@@ -94,27 +98,33 @@ describe("starter API route handlers", () => {
     expect(body.error.code).toBe("UNAUTHORIZED");
   });
 
-  it("returns explicit 501 NOT_IMPLEMENTED for remaining unimplemented endpoints", async () => {
-    const cases: Array<() => Promise<Response>> = [
-      () =>
-        getReadiness(
-          new Request(`http://localhost/api/readiness?projectId=${VALID_UUID}`),
-        ),
-    ];
+  it("validates GET and POST /api/readiness requests without any 501 placeholder remaining", async () => {
+    mockRequireAuthenticatedUser.mockResolvedValue({
+      ok: false,
+      response: apiUnauthorized(),
+    });
 
-    for (const invoke of cases) {
-      const res = await invoke();
-      const body = (await res.json()) as {
-        ok: boolean;
-        error: { code: string };
-        meta: { timestamp: string };
-      };
+    const getUnauth = await getReadiness(
+      new Request(`http://localhost/api/readiness?projectId=${VALID_UUID}`),
+    );
+    expect(getUnauth.status).toBe(401);
 
-      expect(res.status).toBe(501);
-      expect(body.ok).toBe(false);
-      expect(body.error.code).toBe("NOT_IMPLEMENTED");
-      expect(typeof body.meta.timestamp).toBe("string");
-    }
+    mockRequireAuthenticatedUser.mockResolvedValue({
+      ok: true,
+      user: { id: "user-123" },
+    });
+
+    const invalidPost = await assessReadiness(
+      new Request("http://localhost/api/readiness", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId: VALID_UUID, forceReady: true }),
+      }),
+    );
+    expect(invalidPost.status).toBe(400);
+    expect(
+      ((await invalidPost.json()) as { error: { code: string } }).error.code,
+    ).toBe("VALIDATION_ERROR");
   });
 
   it("requires Idempotency-Key on POST /api/analysis and propagates x-request-id", async () => {
@@ -2927,6 +2937,474 @@ describe("checklist API routes (P4.9 GET, POST, PATCH & DELETE integration)", ()
       expect(outageBody.error.message).not.toContain(
         "public.checklist_tasks",
       );
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+});
+
+describe("readiness & project lifecycle API routes (P4.10 GET, POST & PATCH integration)", () => {
+  it("evaluates 5-dimension readiness read-only on GET, persists snapshots on POST, detects staleness, guards PATCH status=ready, demotes regressed ready projects, and rejects archived POST", async () => {
+    const USER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const OTHER_USER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+    const REQ_1 = "22222222-2222-4222-8222-222222222221";
+    const REQ_REJ = "22222222-2222-4222-8222-222222222222";
+    const MI_CRIT = "33333333-3333-4333-8333-333333333331";
+    const RESP_1 = "44444444-4444-4444-8444-444444444441";
+    const TASK_1 = "55555555-5555-4555-8555-555555555551";
+    const BRIEF_1 = "66666666-6666-4666-8666-666666666661";
+
+    const pastIso = new Date(Date.now() - 30 * 60_000).toISOString();
+    let activeUserId = USER_ID;
+    let simulateOutage = false;
+    let snapSeq = 1;
+
+    const projectRow: Record<string, unknown> = {
+      id: PROJECT_ID,
+      owner_id: USER_ID,
+      name: "Launch Readiness Project",
+      client_name: "Acme",
+      summary: "End-to-end readiness lifecycle test",
+      raw_input_text: "Source brief notes",
+      status: "in_review",
+      readiness_score: null,
+      created_at: pastIso,
+      updated_at: pastIso,
+    };
+
+    const requirementRows = [
+      {
+        id: REQ_1,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-001",
+        title: "SSO Authentication",
+        classification: "confirmed",
+        approval_status: "approved",
+        approved_at: pastIso,
+        updated_at: pastIso,
+      },
+      {
+        id: REQ_REJ,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-002",
+        title: "Legacy CSV Macro",
+        classification: "confirmed",
+        approval_status: "rejected",
+        approved_at: null,
+        updated_at: pastIso,
+      },
+    ];
+    const missingInfoRows = [
+      {
+        id: MI_CRIT,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        title: "Session Timeout Duration",
+        severity: "critical",
+        status: "open",
+        related_requirement_ids: [REQ_1],
+        updated_at: pastIso,
+      },
+    ];
+    const questionRows: Array<Record<string, unknown>> = [];
+    const responseRows = [
+      {
+        id: RESP_1,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        review_status: "pending_review",
+        submitted_at: pastIso,
+        reviewed_at: null as string | null,
+      },
+    ];
+    const taskRows = [
+      {
+        id: TASK_1,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        requirement_id: REQ_1,
+        status: "done",
+        updated_at: pastIso,
+      },
+    ];
+    const briefRows: Array<Record<string, unknown>> = [];
+    const snapshotRows: Array<Record<string, unknown>> = [];
+
+    const mockSupabase = {
+      from(table: string) {
+        const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+        const orderings: Array<{ column: string; ascending: boolean }> = [];
+        let pendingUpdate: Record<string, unknown> | null = null;
+        let limitCount: number | null = null;
+
+        const exec = async (mode: "list" | "single" | "maybeSingle") => {
+          if (simulateOutage) {
+            return {
+              data: null,
+              error: {
+                code: "PGRST001",
+                message: "relation public.readiness_assessments down",
+              },
+            };
+          }
+
+          if (pendingUpdate) {
+            if (table !== "projects") {
+              return {
+                data: null,
+                error: { code: "42501", message: "permission denied" },
+              };
+            }
+            const targets = [projectRow].filter(
+              (r) => r.owner_id === activeUserId && filters.every((f) => f(r)),
+            );
+            for (const row of targets) {
+              Object.assign(row, pendingUpdate, {
+                updated_at: new Date().toISOString(),
+              });
+            }
+            if (mode === "maybeSingle") {
+              return { data: structuredClone(targets[0] ?? null), error: null };
+            }
+            if (mode === "single") {
+              if (targets.length !== 1) {
+                return {
+                  data: null,
+                  error: { code: "PGRST116", message: "Not found" },
+                };
+              }
+              return { data: structuredClone(targets[0]), error: null };
+            }
+            return { data: structuredClone(targets), error: null };
+          }
+
+          const rows =
+            table === "projects"
+              ? [projectRow]
+              : table === "project_sources"
+                ? []
+                : table === "requirements"
+                  ? (requirementRows as unknown as Array<Record<string, unknown>>)
+                  : table === "missing_information"
+                    ? (missingInfoRows as unknown as Array<
+                        Record<string, unknown>
+                      >)
+                    : table === "clarification_questions"
+                      ? questionRows
+                      : table === "clarification_responses"
+                        ? (responseRows as unknown as Array<
+                            Record<string, unknown>
+                          >)
+                        : table === "checklist_tasks"
+                          ? (taskRows as unknown as Array<
+                              Record<string, unknown>
+                            >)
+                          : table === "requirement_briefs"
+                            ? briefRows
+                            : table === "readiness_assessments"
+                              ? snapshotRows
+                              : [];
+
+          const matched = rows.filter(
+            (r) => r.owner_id === activeUserId && filters.every((f) => f(r)),
+          );
+          const sorted = [...matched];
+          for (let i = orderings.length - 1; i >= 0; i--) {
+            const { column, ascending } = orderings[i]!;
+            sorted.sort((a, b) => {
+              const av = a[column] as number | string | null;
+              const bv = b[column] as number | string | null;
+              if (av === bv) return 0;
+              if (av === null) return 1;
+              if (bv === null) return -1;
+              const cmp = av < bv ? -1 : 1;
+              return ascending ? cmp : -cmp;
+            });
+          }
+          const limited =
+            limitCount === null ? sorted : sorted.slice(0, limitCount);
+          if (mode === "maybeSingle") {
+            return { data: structuredClone(limited[0] ?? null), error: null };
+          }
+          if (mode === "single") {
+            if (limited.length !== 1) {
+              return {
+                data: null,
+                error: { code: "PGRST116", message: "Not found" },
+              };
+            }
+            return { data: structuredClone(limited[0]), error: null };
+          }
+          return { data: structuredClone(limited), error: null };
+        };
+
+        const builder = {
+          select() {
+            return builder;
+          },
+          update(patch: Record<string, unknown>) {
+            pendingUpdate = patch;
+            return builder;
+          },
+          eq(column: string, value: unknown) {
+            filters.push((row) => row[column] === value);
+            return builder;
+          },
+          order(column: string, opts?: { ascending?: boolean }) {
+            orderings.push({ column, ascending: opts?.ascending ?? true });
+            return builder;
+          },
+          limit(count: number) {
+            limitCount = count;
+            return builder;
+          },
+          maybeSingle: () => exec("maybeSingle"),
+          single: () => exec("single"),
+          then(
+            onFulfilled?: (val: unknown) => unknown,
+            onRejected?: (err: unknown) => unknown,
+          ) {
+            return exec("list").then(onFulfilled, onRejected);
+          },
+        };
+        return builder;
+      },
+
+      async rpc(fn: string, params: Record<string, unknown>) {
+        if (simulateOutage) {
+          return {
+            data: null,
+            error: { code: "PGRST001", message: "postgres rpc down" },
+          };
+        }
+        if (activeUserId !== USER_ID || params.p_project_id !== PROJECT_ID) {
+          return {
+            data: null,
+            error: { code: "P0002", message: "[NOT_FOUND] Project missing." },
+          };
+        }
+        if (fn === "compute_project_readiness_metrics") {
+          const active = requirementRows.filter(
+            (r) =>
+              r.approval_status !== "rejected" &&
+              r.approval_status !== "superseded",
+          );
+          return {
+            data: {
+              totalRequirements: active.length,
+              confirmedRequirements: active.filter(
+                (r) => r.classification === "confirmed",
+              ).length,
+              unclearRequirements: active.filter(
+                (r) => r.classification === "unclear",
+              ).length,
+              approvedRequirements: active.filter(
+                (r) => r.approval_status === "approved",
+              ).length,
+              openMissingInfoCount: missingInfoRows.filter(
+                (m) => m.status === "open",
+              ).length,
+              pendingClarificationReviewCount: responseRows.filter(
+                (r) =>
+                  r.review_status === "pending_review" ||
+                  r.review_status === "needs_followup",
+              ).length,
+              checklistTaskCount: taskRows.length,
+              rejectedRequirements: requirementRows.filter(
+                (r) => r.approval_status === "rejected",
+              ).length,
+              supersededRequirements: requirementRows.filter(
+                (r) => r.approval_status === "superseded",
+              ).length,
+            },
+            error: null,
+          };
+        }
+        if (fn === "record_readiness_assessment") {
+          const row = {
+            id: `77777777-7777-4777-8777-${String(snapSeq++).padStart(12, "0")}`,
+            project_id: PROJECT_ID,
+            owner_id: USER_ID,
+            score: Number(params.p_score),
+            status: params.p_status,
+            is_brief_ready: Boolean(params.p_is_brief_ready),
+            metrics: structuredClone(params.p_metrics),
+            reasons: structuredClone(params.p_reasons),
+            assessed_at: String(params.p_assessed_at),
+          };
+          snapshotRows.push(row);
+          projectRow.readiness_score = Number(params.p_score);
+          return { data: structuredClone(row), error: null };
+        }
+        throw new Error(`Unexpected RPC: ${fn}`);
+      },
+    } as unknown as AppSupabaseClient;
+
+    mockRequireAuthenticatedUser.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        user: { id: activeUserId },
+        supabase: mockSupabase,
+      }),
+    );
+
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 1. GET /api/readiness is non-mutating and reports blocked state (tasks done cannot bypass critical gap/pending response/missing brief)
+      const firstGet = await getReadiness(
+        new Request(`http://localhost/api/readiness?projectId=${PROJECT_ID}`),
+      );
+      expect(firstGet.status).toBe(200);
+      const firstBody = (await firstGet.json()) as {
+        data: {
+          project: { status: string; readinessScore: number | null };
+          assessment: {
+            status: string;
+            score: number;
+            isBriefReady: boolean;
+            blockers: Array<{ code: string }>;
+          };
+          snapshot: { hasPersistedAssessment: boolean; isStale: boolean };
+        };
+      };
+      expect(firstBody.data.snapshot.hasPersistedAssessment).toBe(false);
+      expect(firstBody.data.assessment.status).toBe("needs_clarification");
+      expect(firstBody.data.assessment.isBriefReady).toBe(false);
+      expect(firstBody.data.assessment.score).toBeLessThanOrEqual(69);
+      expect(snapshotRows).toHaveLength(0);
+
+      // 2. PATCH /api/projects/[id] to status=ready rejects with 422 while blockers remain (no mutations)
+      const blockedPromote = await updateProjectRoute(
+        new Request(`http://localhost/api/projects/${PROJECT_ID}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "ready" }),
+        }),
+        { params: Promise.resolve({ projectId: PROJECT_ID }) },
+      );
+      expect(blockedPromote.status).toBe(422);
+      expect(projectRow.status).toBe("in_review");
+      expect(snapshotRows).toHaveLength(0);
+
+      // 3. Clear blockers (resolve gap, approve response, add current finalized brief)
+      const resolvedAt = new Date().toISOString();
+      missingInfoRows[0]!.status = "resolved";
+      missingInfoRows[0]!.updated_at = resolvedAt;
+      responseRows[0]!.review_status = "approved";
+      responseRows[0]!.reviewed_at = resolvedAt;
+      briefRows.push({
+        id: BRIEF_1,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        version: 1,
+        status: "finalized",
+        approved_requirement_ids: [REQ_1],
+        unresolved_missing_info_ids: [],
+        generated_at: resolvedAt,
+        updated_at: resolvedAt,
+      });
+
+      // POST /api/readiness persists snapshot = ready (100%) without auto-promoting project status
+      const assessedRes = await assessReadiness(
+        new Request("http://localhost/api/readiness", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: PROJECT_ID }),
+        }),
+      );
+      expect(assessedRes.status).toBe(200);
+      const assessedBody = (await assessedRes.json()) as {
+        data: {
+          project: { status: string; readinessScore: number | null };
+          assessment: { status: string; score: number; isBriefReady: boolean };
+          snapshot: { hasPersistedAssessment: boolean; isStale: boolean };
+        };
+      };
+      expect(assessedBody.data.assessment.status).toBe("ready");
+      expect(assessedBody.data.assessment.score).toBe(100);
+      expect(assessedBody.data.assessment.isBriefReady).toBe(true);
+      expect(assessedBody.data.project.status).toBe("in_review");
+      expect(assessedBody.data.project.readinessScore).toBe(100);
+      expect(assessedBody.data.snapshot.isStale).toBe(false);
+      expect(snapshotRows).toHaveLength(1);
+
+      // 4. Explicit validated transition PATCH /api/projects/[id] { status: "ready" } now succeeds (200)
+      const validPromote = await updateProjectRoute(
+        new Request(`http://localhost/api/projects/${PROJECT_ID}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "ready" }),
+        }),
+        { params: Promise.resolve({ projectId: PROJECT_ID }) },
+      );
+      expect(validPromote.status).toBe(200);
+      expect(projectRow.status).toBe("ready");
+
+      // 5. Subsequent scope regression marks snapshot stale and POST /api/readiness demotes ready -> in_review
+      requirementRows[0]!.approval_status = "pending";
+      requirementRows[0]!.updated_at = new Date().toISOString();
+
+      const staleGet = await getReadiness(
+        new Request(`http://localhost/api/readiness?projectId=${PROJECT_ID}`),
+      );
+      expect(staleGet.status).toBe(200);
+      const staleBody = (await staleGet.json()) as {
+        data: {
+          assessment: { status: string; isBriefReady: boolean };
+          snapshot: { isStale: boolean; staleReasons: string[] };
+        };
+      };
+      expect(staleBody.data.snapshot.isStale).toBe(true);
+      expect(staleBody.data.assessment.isBriefReady).toBe(false);
+
+      const postRegress = await assessReadiness(
+        new Request("http://localhost/api/readiness", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: PROJECT_ID }),
+        }),
+      );
+      expect(postRegress.status).toBe(200);
+      expect(projectRow.status).toBe("in_review");
+
+      // 6. Cross-user 404, archived 409 on POST, and sanitized 503 outage
+      activeUserId = OTHER_USER_ID;
+      expect(
+        (
+          await getReadiness(
+            new Request(
+              `http://localhost/api/readiness?projectId=${PROJECT_ID}`,
+            ),
+          )
+        ).status,
+      ).toBe(404);
+
+      activeUserId = USER_ID;
+      projectRow.status = "archived";
+      expect(
+        (
+          await assessReadiness(
+            new Request("http://localhost/api/readiness", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId: PROJECT_ID }),
+            }),
+          )
+        ).status,
+      ).toBe(409);
+
+      simulateOutage = true;
+      const outageRes = await getReadiness(
+        new Request(`http://localhost/api/readiness?projectId=${PROJECT_ID}`),
+      );
+      expect(outageRes.status).toBe(503);
+      expect(
+        ((await outageRes.json()) as { error: { message: string } }).error
+          .message,
+      ).not.toContain("public.readiness_assessments");
     } finally {
       consoleSpy.mockRestore();
     }

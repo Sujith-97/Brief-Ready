@@ -36,6 +36,7 @@ import {
   SupabaseDomainService,
   type SupabaseServiceDependencies,
 } from "./supabase-service";
+import { readinessService } from "./readiness.service";
 import type { ProjectService, ServiceContext } from "./types";
 
 type ProjectRow = Database["public"]["Tables"]["projects"]["Row"];
@@ -365,15 +366,56 @@ export class SupabaseProjectService
     }
 
     if (parsed.status !== undefined && parsed.status !== existing.status) {
-      if (parsed.status !== "archived") {
+      if (parsed.status === "archived") {
+        if (existing.status === "analyzing") {
+          throw new ConflictAppError(
+            "Cannot archive a project while an analysis run is actively executing.",
+          );
+        }
+      } else if (parsed.status === "ready") {
+        if (existing.status === "analyzing") {
+          throw new ConflictAppError(
+            "Cannot mark a project ready while an analysis run is actively executing.",
+          );
+        }
+        if (existing.status === "draft") {
+          throw new UnprocessableAppError(
+            'Project status cannot be updated directly from "draft" to "ready". Run requirement analysis and complete readiness checks first.',
+          );
+        }
+
+        const liveReadiness = await readinessService.getReadiness(ctx, projectId);
+        if (
+          !liveReadiness.assessment.isBriefReady ||
+          liveReadiness.assessment.status !== "ready"
+        ) {
+          const gatingReasons = [
+            ...liveReadiness.assessment.blockers,
+            ...liveReadiness.assessment.warnings.filter(
+              (warning) => warning.code !== "CHECKLIST_TASKS_IN_PROGRESS",
+            ),
+          ]
+            .map((reason) => reason.title)
+            .slice(0, 3)
+            .join("; ");
+          throw new UnprocessableAppError(
+            gatingReasons
+              ? `Project cannot transition to "ready" until readiness checks pass: ${gatingReasons}.`
+              : `Project readiness is currently "${liveReadiness.assessment.status}" and cannot transition to "ready" yet.`,
+          );
+        }
+
+        if (
+          !liveReadiness.snapshot.hasPersistedAssessment ||
+          liveReadiness.snapshot.isStale
+        ) {
+          await readinessService.assessProject(ctx, projectId);
+        }
+      } else if (parsed.status === "in_review" && existing.status === "ready") {
+        // Explicit developer transition reopening a ready project for further review
+      } else {
         throw new UnprocessableAppError(
           `Project status cannot be updated directly from "${existing.status}" to "${parsed.status}".`,
-        );
-      }
-
-      if (existing.status === "analyzing") {
-        throw new ConflictAppError(
-          "Cannot archive a project while an analysis run is actively executing.",
         );
       }
     }
