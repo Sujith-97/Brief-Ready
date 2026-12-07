@@ -7,6 +7,7 @@ import type {
   ClarificationResponse,
   MissingInformation,
   Project,
+  ProjectStatus,
   ReadinessAssessment,
   Requirement,
   RequirementBrief,
@@ -47,8 +48,16 @@ export interface ServiceContext {
   userId: string;
 }
 
+export interface ProjectListFilters {
+  projectId?: string;
+  status?: ProjectStatus;
+}
+
 export interface ProjectService {
-  listProjects(ctx: ServiceContext): Promise<Project[]>;
+  listProjects(
+    ctx: ServiceContext,
+    filters?: ProjectListFilters,
+  ): Promise<Project[]>;
   getProjectById(ctx: ServiceContext, projectId: string): Promise<Project | null>;
   createProject(ctx: ServiceContext, input: CreateProjectInput): Promise<Project>;
   updateProject(

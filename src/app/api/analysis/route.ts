@@ -1,8 +1,8 @@
 import { handleRouteError, parseAndValidateBody } from "@/lib/api/handler";
-import { apiSuccess } from "@/lib/api/response";
+import { apiNotFound, apiSuccess } from "@/lib/api/response";
 import { requireAuthenticatedUser } from "@/lib/auth/session";
 import { runAnalysisRequestSchema } from "@/lib/validation";
-import { requirementExtractionService } from "@/services";
+import { projectService, requirementExtractionService } from "@/services";
 
 export async function POST(request: Request) {
   try {
@@ -15,9 +15,17 @@ export async function POST(request: Request) {
     const auth = await requireAuthenticatedUser();
     if (!auth.ok) return auth.response;
 
+    const project = await projectService.getProjectById(
+      { userId: auth.user.id },
+      bodyResult.data.projectId,
+    );
+    if (!project) {
+      return apiNotFound("Project not found.");
+    }
+
     const analysis = await requirementExtractionService.extract({
-      projectId: bodyResult.data.projectId,
-      projectName: "Project Analysis",
+      projectId: project.id,
+      projectName: project.name,
       sourceLabel: bodyResult.data.sourceLabel,
       sourceType: bodyResult.data.sourceType,
       sourceText: bodyResult.data.sourceText,

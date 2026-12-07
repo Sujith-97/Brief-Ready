@@ -4,13 +4,18 @@ import type { CreateProjectInput, UpdateProjectInput } from "@/lib/validation";
 import type { Project } from "@/types";
 import {
   NotImplementedServiceError,
+  type ProjectListFilters,
   type ProjectService,
   type ServiceContext,
 } from "./types";
 
 export class SupabaseProjectService implements ProjectService {
-  async listProjects(ctx: ServiceContext): Promise<Project[]> {
+  async listProjects(
+    ctx: ServiceContext,
+    filters?: ProjectListFilters,
+  ): Promise<Project[]> {
     void ctx;
+    void filters;
     throw new NotImplementedServiceError(
       "Project listing",
       "projects",
