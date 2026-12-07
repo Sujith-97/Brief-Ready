@@ -130,6 +130,13 @@ export const CHECKLIST_TASK_PRIORITIES = [
 ] as const;
 export type ChecklistTaskPriority = (typeof CHECKLIST_TASK_PRIORITIES)[number];
 
+export const CHECKLIST_TASK_CREATION_MODES = [
+  "manual",
+  "generated",
+] as const;
+export type ChecklistTaskCreationMode =
+  (typeof CHECKLIST_TASK_CREATION_MODES)[number];
+
 export const READINESS_STATUSES = [
   "not_ready",
   "needs_clarification",

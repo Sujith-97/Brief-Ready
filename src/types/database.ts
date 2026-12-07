@@ -2,6 +2,7 @@ import type {
   AnalysisRunStatus,
   ApiErrorCode,
   BriefStatus,
+  ChecklistTaskCreationMode,
   ChecklistTaskPriority,
   ChecklistTaskStatus,
   ClarificationReviewStatus,
@@ -700,6 +701,7 @@ export interface Database {
           importance_score: number;
           assignee_name: string | null;
           due_date: string | null;
+          creation_mode: ChecklistTaskCreationMode;
           created_at: string;
           updated_at: string;
         };
@@ -715,6 +717,7 @@ export interface Database {
           importance_score: number;
           assignee_name?: string | null;
           due_date?: string | null;
+          creation_mode?: ChecklistTaskCreationMode;
           created_at?: string;
           updated_at?: string;
         };
@@ -949,6 +952,12 @@ export interface Database {
           p_status?: BriefStatus | null;
         };
         Returns: Database["public"]["Tables"]["requirement_briefs"]["Row"];
+      };
+      generate_checklist_tasks_from_approved: {
+        Args: {
+          p_project_id: string;
+        };
+        Returns: Json;
       };
     };
   };

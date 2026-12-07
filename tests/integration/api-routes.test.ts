@@ -19,7 +19,12 @@ import {
 } from "@/app/api/projects/[projectId]/sources/route";
 import { GET as getReadiness } from "@/app/api/readiness/route";
 import { GET as listRequirements, PATCH as approveRequirement } from "@/app/api/requirements/route";
-import { POST as createTask } from "@/app/api/tasks/route";
+import {
+  DELETE as deleteTask,
+  GET as listTasks,
+  PATCH as updateTask,
+  POST as createTask,
+} from "@/app/api/tasks/route";
 import type { AppSupabaseClient } from "@/lib/supabase/server";
 import { requirementExtractionService } from "@/services";
 
@@ -91,18 +96,6 @@ describe("starter API route handlers", () => {
 
   it("returns explicit 501 NOT_IMPLEMENTED for remaining unimplemented endpoints", async () => {
     const cases: Array<() => Promise<Response>> = [
-      () =>
-        createTask(
-          new Request("http://localhost/api/tasks", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              projectId: VALID_UUID,
-              requirementId: VALID_UUID,
-              title: "Implement role permissions guard",
-            }),
-          }),
-        ),
       () =>
         getReadiness(
           new Request(`http://localhost/api/readiness?projectId=${VALID_UUID}`),
@@ -2333,6 +2326,606 @@ describe("brief API routes (P4.8 GET, POST & PATCH integration)", () => {
       };
       expect(outageBody.error.message).not.toContain(
         "public.requirement_briefs",
+      );
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+});
+
+describe("checklist API routes (P4.9 GET, POST, PATCH & DELETE integration)", () => {
+  it("handles deterministic task generation, manual creation, updates, deletion, approved-only gating, requirement edits, cross-user 404, archived 409, and sanitized 503", async () => {
+    const USER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const OTHER_USER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+    const REQ_APPROVED = "22222222-2222-4222-8222-222222222221";
+    const REQ_PENDING = "22222222-2222-4222-8222-222222222222";
+    const REQ_REJECTED = "22222222-2222-4222-8222-222222222223";
+    const now = "2026-12-08T15:00:00.000Z";
+
+    let activeUserId = USER_ID;
+    let projectStatus: "in_review" | "archived" = "in_review";
+    let simulateOutage = false;
+    let taskSeq = 1;
+
+    const requirementRows = [
+      {
+        id: REQ_APPROVED,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-001",
+        title: "Session Timeout Enforcement",
+        description: "Expire inactive sessions after 30 minutes.",
+        approval_status: "pending" as string,
+        weighted_importance_score: 8.75,
+        priority_band: "high",
+      },
+      {
+        id: REQ_PENDING,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-002",
+        title: "Pending Billing Export",
+        description: "CSV billing summary",
+        approval_status: "pending",
+        weighted_importance_score: 6.1,
+        priority_band: "medium",
+      },
+      {
+        id: REQ_REJECTED,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-003",
+        title: "Legacy Fax Ingestion",
+        description: "Deprecated inbound fax",
+        approval_status: "rejected",
+        weighted_importance_score: 2.0,
+        priority_band: "low",
+      },
+    ];
+    let taskRows: Array<Record<string, unknown>> = [];
+
+    const mockSupabase = {
+      from(table: string) {
+        const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+        const orderings: Array<{ column: string; ascending: boolean }> = [];
+        let pendingInsert: Array<Record<string, unknown>> | null = null;
+        let pendingUpdate: Record<string, unknown> | null = null;
+        let isDelete = false;
+        let limitCount: number | null = null;
+
+        const exec = async (mode: "list" | "single" | "maybeSingle") => {
+          if (simulateOutage) {
+            return {
+              data: null,
+              error: {
+                code: "PGRST001",
+                message: "relation public.checklist_tasks offline",
+              },
+            };
+          }
+
+          if (pendingInsert) {
+            const created: Array<Record<string, unknown>> = [];
+            for (const raw of pendingInsert) {
+              const reqRow = requirementRows.find(
+                (r) =>
+                  r.id === raw.requirement_id &&
+                  r.project_id === raw.project_id &&
+                  r.owner_id === activeUserId,
+              );
+              if (!reqRow) {
+                return {
+                  data: null,
+                  error: { code: "42501", message: "RLS insert check failed" },
+                };
+              }
+              if (reqRow.approval_status !== "approved") {
+                return {
+                  data: null,
+                  error: {
+                    code: "P0001",
+                    message:
+                      "Checklist tasks may only reference approved requirements.",
+                  },
+                };
+              }
+              const row = {
+                id: `55555555-5555-4555-8555-${String(taskSeq++).padStart(12, "0")}`,
+                project_id: raw.project_id,
+                requirement_id: raw.requirement_id,
+                owner_id: activeUserId,
+                title: raw.title,
+                description: raw.description ?? "",
+                status: raw.status ?? "todo",
+                priority: raw.priority ?? "medium",
+                importance_score: raw.importance_score ?? 5,
+                assignee_name: raw.assignee_name ?? null,
+                due_date: raw.due_date ?? null,
+                creation_mode: raw.creation_mode ?? "manual",
+                created_at: now,
+                updated_at: now,
+              };
+              taskRows.push(row);
+              created.push(structuredClone(row));
+            }
+            return mode === "single"
+              ? { data: created[0] ?? null, error: null }
+              : { data: created, error: null };
+          }
+
+          if (pendingUpdate) {
+            const matched = taskRows.filter(
+              (r) => r.owner_id === activeUserId && filters.every((f) => f(r)),
+            );
+            for (const row of matched) {
+              Object.assign(row, pendingUpdate, {
+                updated_at: "2026-12-08T15:10:00.000Z",
+              });
+            }
+            if (mode === "single") {
+              if (matched.length !== 1) {
+                return {
+                  data: null,
+                  error: { code: "PGRST116", message: "Not found" },
+                };
+              }
+              return { data: structuredClone(matched[0]), error: null };
+            }
+            return { data: structuredClone(matched), error: null };
+          }
+
+          if (isDelete) {
+            const removed: Array<Record<string, unknown>> = [];
+            taskRows = taskRows.filter((r) => {
+              const hit =
+                r.owner_id === activeUserId && filters.every((f) => f(r));
+              if (hit) removed.push(structuredClone(r));
+              return !hit;
+            });
+            return { data: removed, error: null };
+          }
+
+          let rows: Array<Record<string, unknown>> = [];
+          if (table === "projects") {
+            rows = [
+              {
+                id: PROJECT_ID,
+                owner_id: USER_ID,
+                status: projectStatus,
+              },
+            ];
+          } else if (table === "requirements") {
+            rows = requirementRows as unknown as Array<Record<string, unknown>>;
+          } else if (table === "checklist_tasks") {
+            rows = taskRows;
+          }
+
+          const matched = rows.filter(
+            (r) => r.owner_id === activeUserId && filters.every((f) => f(r)),
+          );
+          const sorted = [...matched];
+          for (let i = orderings.length - 1; i >= 0; i--) {
+            const { column, ascending } = orderings[i]!;
+            sorted.sort((a, b) => {
+              const av = a[column] as number | string | null;
+              const bv = b[column] as number | string | null;
+              if (av === bv) return 0;
+              if (av === null) return 1;
+              if (bv === null) return -1;
+              const cmp = av < bv ? -1 : 1;
+              return ascending ? cmp : -cmp;
+            });
+          }
+          const limited =
+            limitCount === null ? sorted : sorted.slice(0, limitCount);
+          if (mode === "maybeSingle") {
+            return { data: structuredClone(limited[0] ?? null), error: null };
+          }
+          if (mode === "single") {
+            if (limited.length !== 1) {
+              return {
+                data: null,
+                error: { code: "PGRST116", message: "Not found" },
+              };
+            }
+            return { data: structuredClone(limited[0]), error: null };
+          }
+          return { data: structuredClone(limited), error: null };
+        };
+
+        const builder = {
+          select() {
+            return builder;
+          },
+          insert(payload: Record<string, unknown> | Array<Record<string, unknown>>) {
+            pendingInsert = Array.isArray(payload) ? payload : [payload];
+            return builder;
+          },
+          update(patch: Record<string, unknown>) {
+            pendingUpdate = patch;
+            return builder;
+          },
+          delete() {
+            isDelete = true;
+            return builder;
+          },
+          eq(column: string, value: unknown) {
+            filters.push((row) => row[column] === value);
+            return builder;
+          },
+          in(column: string, values: unknown[]) {
+            const set = new Set(values);
+            filters.push((row) => set.has(row[column]));
+            return builder;
+          },
+          order(column: string, options?: { ascending?: boolean }) {
+            orderings.push({ column, ascending: options?.ascending ?? true });
+            return builder;
+          },
+          limit(count: number) {
+            limitCount = count;
+            return builder;
+          },
+          maybeSingle: () => exec("maybeSingle"),
+          single: () => exec("single"),
+          then(
+            onFulfilled?: (val: unknown) => unknown,
+            onRejected?: (err: unknown) => unknown,
+          ) {
+            return exec("list").then(onFulfilled, onRejected);
+          },
+        };
+        return builder;
+      },
+
+      async rpc(fn: string, params: Record<string, unknown>) {
+        if (simulateOutage) {
+          return {
+            data: null,
+            error: { code: "PGRST001", message: "postgres rpc timeout" },
+          };
+        }
+        if (fn !== "generate_checklist_tasks_from_approved") {
+          throw new Error(`Unexpected RPC: ${fn}`);
+        }
+        if (activeUserId !== USER_ID || params.p_project_id !== PROJECT_ID) {
+          return {
+            data: null,
+            error: { code: "P0002", message: "[NOT_FOUND] Project missing." },
+          };
+        }
+        if (projectStatus === "archived") {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[CONFLICT] Cannot generate checklist tasks for an archived project.",
+            },
+          };
+        }
+
+        const eligible = requirementRows.filter(
+          (r) => r.approval_status === "approved",
+        );
+        if (eligible.length === 0) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[UNPROCESSABLE_ENTITY] Approve at least one requirement before generating checklist tasks.",
+            },
+          };
+        }
+
+        const createdTaskIds: string[] = [];
+        for (const req of eligible) {
+          const exists = taskRows.some(
+            (t) =>
+              t.requirement_id === req.id && t.creation_mode === "generated",
+          );
+          if (exists) continue;
+
+          const id = `66666666-6666-4666-8666-${String(taskSeq++).padStart(12, "0")}`;
+          taskRows.push({
+            id,
+            project_id: PROJECT_ID,
+            requirement_id: req.id,
+            owner_id: USER_ID,
+            title: `${req.code}: ${req.title}`,
+            description: req.description,
+            status: "todo",
+            priority: req.priority_band,
+            importance_score: req.weighted_importance_score,
+            assignee_name: null,
+            due_date: null,
+            creation_mode: "generated",
+            created_at: now,
+            updated_at: now,
+          });
+          createdTaskIds.push(id);
+        }
+
+        return {
+          data: {
+            eligibleApprovedCount: eligible.length,
+            createdCount: createdTaskIds.length,
+            skippedExistingCount: eligible.length - createdTaskIds.length,
+            createdTaskIds,
+          },
+          error: null,
+        };
+      },
+    } as unknown as AppSupabaseClient;
+
+    mockRequireAuthenticatedUser.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        user: { id: activeUserId },
+        supabase: mockSupabase,
+      }),
+    );
+
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 1. Initial GET -> 200 empty tasks
+      const emptyGet = await listTasks(
+        new Request(`http://localhost/api/tasks?projectId=${PROJECT_ID}`),
+      );
+      expect(emptyGet.status).toBe(200);
+      expect((await emptyGet.json()) as { data: { tasks: unknown[] } }).toMatchObject(
+        {
+          ok: true,
+          data: { tasks: [] },
+        },
+      );
+
+      // 2. Generate before any approved requirement exists -> 422
+      const genNoApproved = await createTask(
+        new Request("http://localhost/api/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "generate_from_approved",
+            projectId: PROJECT_ID,
+          }),
+        }),
+      );
+      expect(genNoApproved.status).toBe(422);
+
+      // 3. Approve REQ-001 and generate tasks -> 201 with 1 generated task
+      requirementRows[0]!.approval_status = "approved";
+      const genRes = await createTask(
+        new Request("http://localhost/api/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "generate_from_approved",
+            projectId: PROJECT_ID,
+          }),
+        }),
+      );
+      expect(genRes.status).toBe(201);
+      const genBody = (await genRes.json()) as {
+        ok: boolean;
+        data: {
+          generation: {
+            createdCount: number;
+            skippedExistingCount: number;
+            tasks: Array<{
+              id: string;
+              creationMode: string;
+              requirementId: string;
+              requirementCode: string;
+            }>;
+          };
+        };
+        meta: { replayed?: boolean };
+      };
+      expect(genBody.data.generation.createdCount).toBe(1);
+      expect(genBody.data.generation.skippedExistingCount).toBe(0);
+      expect(genBody.meta.replayed).toBeUndefined();
+      expect(genBody.data.generation.tasks).toHaveLength(1);
+      expect(genBody.data.generation.tasks[0]?.creationMode).toBe("generated");
+      expect(genBody.data.generation.tasks[0]?.requirementId).toBe(REQ_APPROVED);
+      expect(genBody.data.generation.tasks[0]?.requirementCode).toBe("REQ-001");
+      const generatedTaskId = genBody.data.generation.tasks[0]!.id;
+
+      // 4. PATCH task title, status, assigneeName, dueDate without altering requirement
+      const patchRes = await updateTask(
+        new Request("http://localhost/api/tasks", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            taskId: generatedTaskId,
+            title: "Edited Timeout Middleware",
+            status: "done",
+            priority: "critical",
+            assigneeName: "Sujith",
+            dueDate: "2026-12-20",
+          }),
+        }),
+      );
+      expect(patchRes.status).toBe(200);
+      const patchBody = (await patchRes.json()) as {
+        data: { task: { title: string; status: string; dueDate: string } };
+      };
+      expect(patchBody.data.task.title).toBe("Edited Timeout Middleware");
+      expect(patchBody.data.task.status).toBe("done");
+      expect(patchBody.data.task.dueDate).toBe("2026-12-20");
+      expect(requirementRows[0]!.approval_status).toBe("approved");
+
+      // Retry generate_from_approved -> 200 replayed: true, 0 created, edited task untouched
+      const replayGen = await createTask(
+        new Request("http://localhost/api/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "generate_from_approved",
+            projectId: PROJECT_ID,
+          }),
+        }),
+      );
+      expect(replayGen.status).toBe(200);
+      const replayBody = (await replayGen.json()) as {
+        data: {
+          generation: {
+            createdCount: number;
+            skippedExistingCount: number;
+            tasks: Array<{ title: string; status: string }>;
+          };
+        };
+        meta: { replayed?: boolean };
+      };
+      expect(replayBody.meta.replayed).toBe(true);
+      expect(replayBody.data.generation.createdCount).toBe(0);
+      expect(replayBody.data.generation.skippedExistingCount).toBe(1);
+      expect(replayBody.data.generation.tasks[0]?.title).toBe(
+        "Edited Timeout Middleware",
+      );
+
+      // 5. Manual task creation for approved req -> 201, non-approved -> 422, bad date -> 400
+      const manualRes = await createTask(
+        new Request("http://localhost/api/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: PROJECT_ID,
+            requirementId: REQ_APPROVED,
+            title: "Write integration tests for session timeout",
+            dueDate: "2026-12-24",
+          }),
+        }),
+      );
+      expect(manualRes.status).toBe(201);
+      const manualBody = (await manualRes.json()) as {
+        data: {
+          task: {
+            id: string;
+            creationMode: string;
+            importanceScore: number;
+          };
+        };
+      };
+      expect(manualBody.data.task.creationMode).toBe("manual");
+      expect(manualBody.data.task.importanceScore).toBe(8.75);
+      const manualTaskId = manualBody.data.task.id;
+
+      const badDateRes = await createTask(
+        new Request("http://localhost/api/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: PROJECT_ID,
+            requirementId: REQ_APPROVED,
+            title: "Impossible date task",
+            dueDate: "2026-02-30",
+          }),
+        }),
+      );
+      expect(badDateRes.status).toBe(400);
+
+      const unapprovedManual = await createTask(
+        new Request("http://localhost/api/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: PROJECT_ID,
+            requirementId: REQ_PENDING,
+            title: "Should be blocked",
+          }),
+        }),
+      );
+      expect(unapprovedManual.status).toBe(422);
+
+      const reassignAttempt = await updateTask(
+        new Request("http://localhost/api/tasks", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            taskId: manualTaskId,
+            requirementId: REQ_PENDING,
+          }),
+        }),
+      );
+      expect(reassignAttempt.status).toBe(400);
+
+      // 6. Lifecycle: rejecting REQ-001 preserves existing tasks and allows status update & delete
+      requirementRows[0]!.approval_status = "rejected";
+      const listAfterReject = await listTasks(
+        new Request(`http://localhost/api/tasks?projectId=${PROJECT_ID}`),
+      );
+      expect(listAfterReject.status).toBe(200);
+      const listAfterRejectBody = (await listAfterReject.json()) as {
+        data: { tasks: Array<{ requirementApprovalStatus: string }> };
+      };
+      expect(listAfterRejectBody.data.tasks).toHaveLength(2);
+      expect(
+        listAfterRejectBody.data.tasks[0]?.requirementApprovalStatus,
+      ).toBe("rejected");
+
+      const deleteRes = await deleteTask(
+        new Request(`http://localhost/api/tasks?taskId=${manualTaskId}`, {
+          method: "DELETE",
+        }),
+      );
+      expect(deleteRes.status).toBe(200);
+      const afterDeleteGet = await listTasks(
+        new Request(`http://localhost/api/tasks?projectId=${PROJECT_ID}`),
+      );
+      const afterDeleteBody = (await afterDeleteGet.json()) as {
+        data: { tasks: Array<{ id: string }> };
+      };
+      expect(afterDeleteBody.data.tasks.map((t) => t.id)).toEqual([
+        generatedTaskId,
+      ]);
+
+      // 7. Cross-user 404, archived 409, and sanitized 503
+      activeUserId = OTHER_USER_ID;
+      expect(
+        (
+          await listTasks(
+            new Request(`http://localhost/api/tasks?projectId=${PROJECT_ID}`),
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await deleteTask(
+            new Request(
+              `http://localhost/api/tasks?taskId=${generatedTaskId}`,
+              { method: "DELETE" },
+            ),
+          )
+        ).status,
+      ).toBe(404);
+
+      activeUserId = USER_ID;
+      projectStatus = "archived";
+      expect(
+        (
+          await updateTask(
+            new Request("http://localhost/api/tasks", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ taskId: generatedTaskId, status: "todo" }),
+            }),
+          )
+        ).status,
+      ).toBe(409);
+
+      simulateOutage = true;
+      const outageRes = await listTasks(
+        new Request(`http://localhost/api/tasks?projectId=${PROJECT_ID}`),
+      );
+      expect(outageRes.status).toBe(503);
+      const outageBody = (await outageRes.json()) as {
+        error: { message: string };
+      };
+      expect(outageBody.error.message).not.toContain(
+        "public.checklist_tasks",
       );
     } finally {
       consoleSpy.mockRestore();

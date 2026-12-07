@@ -3,6 +3,7 @@ import type {
   ApiErrorCode,
   BriefSectionKey,
   BriefStatus,
+  ChecklistTaskCreationMode,
   ChecklistTaskPriority,
   ChecklistTaskStatus,
   ClarificationReviewStatus,
@@ -248,6 +249,10 @@ export interface ChecklistTask {
   importanceScore: number;
   assigneeName: string | null;
   dueDate: string | null;
+  creationMode?: ChecklistTaskCreationMode;
+  requirementCode?: string;
+  requirementTitle?: string;
+  requirementApprovalStatus?: DeveloperApprovalStatus;
   createdAt: string;
   updatedAt: string;
 }

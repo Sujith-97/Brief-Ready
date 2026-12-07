@@ -1,6 +1,6 @@
 # BriefReady — Live Supabase Development Database State
 
-**Inspection Date:** `2026-12-07` (Initial baseline `UTC 13:02–13:05`; updated post-Migration `000009` `UTC 15:58–16:04` and post-Migration `000010` P4.8.1 `UTC 18:31–18:35`)
+**Inspection Date:** `2026-12-07` (Initial baseline `UTC 13:02–13:05`; updated post-Migration `000009` `UTC 15:58–16:04`, post-Migration `000010` P4.8.1 `UTC 18:31–18:35`, and post-Migration `000011` P4.9)
 **Target Project:** `Brief Ready Development`
 **Project Ref:** `ubgompdlvsubvhatafao`
 **Region:** `ap-northeast-2`
@@ -14,7 +14,7 @@
 This document separates verified live catalog evidence from migration intent and pending application work:
 
 - **Verified live database facts:** Directly observed via `supabase projects list`, `supabase migration list --remote`, `supabase db push --remote=ubgompdlvsubvhatafao`, and live SQL queries against PostgreSQL system catalogs (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_namespace`, `pg_roles`, `supabase_migrations.schema_migrations`) on `ubgompdlvsubvhatafao`.
-- **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000010` (with `000001`–`000008` verified live in Phase 3.3.3, `000009` in `P4.2.6`, and `000010` in `P4.8.1`).
+- **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000011` (with `000001`–`000008` verified live in Phase 3.3.3, `000009` in `P4.2.6`, `000010` in `P4.8.1`, and `000011` in `P4.9`).
 - **Application-level assumptions:** Next.js/TypeScript runtime usage expected across Phase 4 based on `src/types/database.ts`, Zod schemas in `src/lib/validation/`, and service classes in `src/services/`.
 - **Unverified items:** Live authenticated Next.js App Router -> Supabase round-trip for `POST`/`PATCH /api/projects/[projectId]/sources` (`501 NOT_IMPLEMENTED` pending post-`000009` RPC wiring) and `POST /api/analysis` (`P4.4`).
 
@@ -55,7 +55,7 @@ All rows currently present in `ubgompdlvsubvhatafao` originate from the syntheti
 
 ## 2. Migration History (`0` Pending, `0` Discrepancy)
 
-Both `supabase migration list --remote` and `SELECT version, name FROM supabase_migrations.schema_migrations` confirm all `11` local migration files match remote applied history cleanly (`000010` applied in `P4.8.1`):
+Both `supabase migration list --remote` and `SELECT version, name FROM supabase_migrations.schema_migrations` confirm all `12` local migration files match remote applied history cleanly (`000011` applied in `P4.9`):
 
 | Version | Migration Name | Local File (`supabase/migrations/`) | Verified Local SHA-256 | Remote Status |
 | :--- | :--- | :--- | :--- | :--- |
@@ -70,6 +70,7 @@ Both `supabase migration list --remote` and `SELECT version, name FROM supabase_
 | `20261207000008` | `fix_analysis_run_greatest_least` | [`20261207000008_fix_analysis_run_greatest_least.sql`](../../supabase/migrations/20261207000008_fix_analysis_run_greatest_least.sql) | `edf5f4d038f6c221ef7bb90f3a313e5c43f89453539a7c86a64624330699aa9c` | Applied |
 | `20261207000009` | `project_source_write_rpcs` | [`20261207000009_project_source_write_rpcs.sql`](../../supabase/migrations/20261207000009_project_source_write_rpcs.sql) | `3818b6bb61856b3edf2f2802470136814254041060578c31eac5b2fa74e3bce4` | Applied (`P4.2.6`) |
 | `20261207000010` | `enforce_finalized_brief_immutability` | [`20261207000010_enforce_finalized_brief_immutability.sql`](../../supabase/migrations/20261207000010_enforce_finalized_brief_immutability.sql) | `fafc4b5f6579cc6c687dc540da9b70672026e659d77363de61578eee808c183f` | Applied (`P4.8.1`) |
+| `20261207000011` | `checklist_task_generation` | [`20261207000011_checklist_task_generation.sql`](../../supabase/migrations/20261207000011_checklist_task_generation.sql) | `60875a3a3458df635751e21e6cea2516004d30f8087e30cc0ce7db481774a334` | Applied (`P4.9`) |
 
 ---
 
@@ -159,9 +160,10 @@ All `13` tables reside in schema `public`, are owned by `postgres`, have `relrow
 - **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `version integer NOT NULL DEFAULT 1`, `status text NOT NULL DEFAULT 'draft'::text`, `title text NOT NULL`, `summary text NOT NULL DEFAULT ''::text`, `sections jsonb NOT NULL DEFAULT '[]'::jsonb`, `approved_requirement_ids uuid[] NOT NULL DEFAULT '{}'::uuid[]`, `unresolved_missing_info_ids uuid[] NOT NULL DEFAULT '{}'::uuid[]`, `generated_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`.
 - **Unique & Checks:** `uq_requirement_briefs_project_version` `UNIQUE (project_id, version)`; `requirement_briefs_version_check` (`version >= 1`), `requirement_briefs_status_check` (`draft | ready_for_review | finalized`).
 
-### 3.12 `public.checklist_tasks` (`13` columns)
-- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `requirement_id uuid NOT NULL` (`CASCADE` -> `requirements`), `owner_id uuid NOT NULL` (`CASCADE`), `title text NOT NULL`, `description text NOT NULL DEFAULT ''::text`, `status text NOT NULL DEFAULT 'todo'::text`, `priority text NOT NULL DEFAULT 'medium'::text`, `importance_score numeric(4,2) NOT NULL`, `assignee_name text NULL`, `due_date date NULL`, `created_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`.
-- **Checks:** `status` (`todo | in_progress | blocked | done`), `priority` (`low | medium | high | critical`), `importance_score` (`0..10`).
+### 3.12 `public.checklist_tasks` (`14` columns)
+- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `requirement_id uuid NOT NULL` (`CASCADE` -> `requirements`), `owner_id uuid NOT NULL` (`CASCADE`), `title text NOT NULL`, `description text NOT NULL DEFAULT ''::text`, `status text NOT NULL DEFAULT 'todo'::text`, `priority text NOT NULL DEFAULT 'medium'::text`, `importance_score numeric(4,2) NOT NULL`, `assignee_name text NULL`, `due_date date NULL`, `creation_mode text NOT NULL DEFAULT 'manual'::text` (`000011`), `created_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`.
+- **Checks:** `status` (`todo | in_progress | blocked | done`), `priority` (`low | medium | high | critical`), `importance_score` (`0..10`), `creation_mode` (`manual | generated`).
+- **Unique Index:** `uq_checklist_tasks_generated_per_requirement` (`UNIQUE (project_id, requirement_id) WHERE creation_mode = 'generated'`, `000011`).
 
 ### 3.13 `public.readiness_assessments` (`9` columns)
 - **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `score numeric(5,2) NOT NULL`, `status text NOT NULL`, `is_brief_ready boolean NOT NULL DEFAULT false`, `reasons jsonb NOT NULL DEFAULT '[]'::jsonb`, `assessed_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`, `metrics jsonb NOT NULL DEFAULT '{}'::jsonb`.
@@ -169,11 +171,11 @@ All `13` tables reside in schema `public`, are owned by `postgres`, have `relrow
 
 ---
 
-## 4. RPC & Database Function Inventory (`22` Functions in `public`)
+## 4. RPC & Database Function Inventory (`24` Functions in `public`)
 
-Live inspection confirms `22` functions exist in `public`, all owned by `postgres`, all configured with `SET search_path = ""`, and **zero** functions contain `pg_catalog.greatest` or `pg_catalog.least`.
+Live inspection confirms `24` functions exist in `public`, all owned by `postgres`, all configured with `SET search_path = ""`, and **zero** functions contain `pg_catalog.greatest` or `pg_catalog.least`.
 
-### 4.1 Client-Callable `SECURITY DEFINER` RPCs (`15` functions — `EXECUTE` granted only to `authenticated`)
+### 4.1 Client-Callable `SECURITY DEFINER` RPCs (`16` functions — `EXECUTE` granted only to `authenticated`)
 
 | Function | Exact Parameters & Defaults | Return Type | Volatility | `PUBLIC`/`anon`/`service_role` `EXECUTE` |
 | :--- | :--- | :--- | :---: | :---: |
@@ -191,9 +193,10 @@ Live inspection confirms `22` functions exist in `public`, all owned by `postgre
 | `compute_project_readiness_metrics` | `(p_project_id uuid)` | `jsonb` | `s` | `false` |
 | `record_readiness_assessment` | `(p_project_id uuid, p_score numeric, p_status text, p_is_brief_ready boolean, p_metrics jsonb, p_reasons jsonb, p_assessed_at timestamptz DEFAULT timezone('utc'::text, now()))` | `readiness_assessments` | `v` | `false` |
 | `create_requirement_brief_version` | `(p_project_id uuid, p_title text, p_summary text, p_sections jsonb, p_approved_requirement_ids uuid[], p_unresolved_missing_info_ids uuid[] DEFAULT '{}'::uuid[], p_status text DEFAULT 'draft'::text)` | `requirement_briefs` | `v` | `false` |
-| `update_requirement_brief_section` | `(p_brief_id uuid, p_section_id text, p_title text DEFAULT NULL::text, p_content text DEFAULT NULL::text, p_status text DEFAULT NULL::text)` | `requirement_briefs` | `v` | `false` |
+| `update_requirement_brief_section` | `(p_brief_id uuid, p_section_id text, p_title text DEFAULT NULL::text, p_content text DEFAULT NULL::text, p_status text DEFAULT NULL::text)` | `requirement_briefs` | `v` | `false` (`000010`) |
+| `generate_checklist_tasks_from_approved` | `(p_project_id uuid)` | `jsonb` | `v` | `false` (`000011`) |
 
-### 4.2 Internal Workflow & Trigger Functions (`7` functions — Zero `EXECUTE` for `PUBLIC`, `anon`, `authenticated`, `service_role`)
+### 4.2 Internal Workflow & Trigger Functions (`8` functions — Zero `EXECUTE` for `PUBLIC`, `anon`, `authenticated`, `service_role`)
 
 | Function | Return Type | `SECURITY DEFINER` | Owner / `search_path` | ACL (`raw_acl`) |
 | :--- | :--- | :---: | :--- | :--- |
@@ -202,6 +205,7 @@ Live inspection confirms `22` functions exist in `public`, all owned by `postgre
 | `enforce_checklist_requirement_approved()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
 | `enforce_clarification_question_associations()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
 | `enforce_clarification_response_lifecycle()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
+| `enforce_finalized_brief_immutability()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
 | `enforce_requirement_evidence_provenance()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
 | `enforce_requirement_lifecycle_invariants()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
 
@@ -258,7 +262,7 @@ Live inspection confirms `22` functions exist in `public`, all owned by `postgre
 
 - `analysis_run_sources` (`9`): PK `id`, `uq_analysis_run_sources_authoritative_provenance`, `uq_analysis_run_sources_evidence_composite`, `uq_analysis_run_sources_run_order`, `uq_analysis_run_sources_run_temp_key`, unique functional index `uq_analysis_run_sources_type_label (analysis_run_id, source_type, lower(btrim(source_label)))`, plus `owner_id`, `project_id`, `project_source_id`.
 - `analysis_runs` (`5`): PK `id`, `uq_analysis_runs_project_owner_idempotency`, `(project_id, created_at DESC)`, `owner_id`, partial `idx_analysis_runs_running_lease` (`WHERE status = 'running'`).
-- `checklist_tasks` (`5`): PK `id`, `owner_id`, `project_id`, `requirement_id`, `idx_checklist_tasks_project_status_importance (project_id, status, importance_score DESC)`.
+- `checklist_tasks` (`6`): PK `id`, `uq_checklist_tasks_generated_per_requirement (project_id, requirement_id) WHERE creation_mode = 'generated'` (`000011`), `owner_id`, `project_id`, `requirement_id`, `idx_checklist_tasks_project_status_importance (project_id, status, importance_score DESC)`.
 - `clarification_questions` (`6`): PK `id`, `owner_id`, `project_id`, plus partial indexes on `analysis_run_id`, `missing_info_id`, `requirement_id` (`WHERE ... IS NOT NULL`).
 - `clarification_responses` (`4`): PK `id`, `owner_id`, `question_id`, `idx_clarification_responses_project_review (project_id, review_status)`.
 - `missing_information` (`4`): PK `id`, `owner_id`, `project_id`, partial `idx_missing_info_analysis_run_id`.
@@ -378,3 +382,20 @@ All database observations were gathered read-only against `ubgompdlvsubvhatafao`
   8. Direct `authenticated` `UPDATE public.requirement_briefs` fails with SQLSTATE `42501`.
   9. Post-finalization `create_requirement_brief_version` creates `v2` (`version = 2`) while preserving `v1` (`status = 'finalized'`, original edited content) intact.
   10. Direct `postgres` `UPDATE public.requirement_briefs` on finalized `v1` is rejected by `trg_requirement_briefs_finalized_immutable` with `[CONFLICT]`. Post-rollback verification confirmed `0` leftover temporary users.
+
+---
+
+## 12. Migration `000011` Deployment & Live Verification Log (`P4.9`)
+
+- **Command Executed:** `npx supabase db push --remote=ubgompdlvsubvhatafao --yes` (preceded by `--dry-run` confirming `20261207000011_checklist_task_generation.sql` was the sole pending migration).
+- **Catalog State Confirmed Live:**
+  - `public.checklist_tasks.creation_mode` (`text NOT NULL DEFAULT 'manual'`, checked in `('manual', 'generated')`) and partial unique index `uq_checklist_tasks_generated_per_requirement` verified on `ubgompdlvsubvhatafao`.
+  - `public.generate_checklist_tasks_from_approved(uuid)` verified live with `prosecdef = true`, `search_path=""`, and `acl = {postgres=X/postgres, authenticated=X/postgres}` (`PUBLIC`, `anon`, `service_role` revoked).
+- **Rolled-Back Live Transactional Verification (`7/7` Checks Passed, `0` Leftover Rows):** Executed inside `BEGIN; ... ROLLBACK;` on `ubgompdlvsubvhatafao` switching `SET LOCAL ROLE authenticated` with `request.jwt.claims`:
+  1. `generate_checklist_tasks_from_approved()` fails with `[UNPROCESSABLE_ENTITY]` when `0` approved requirements exist.
+  2. When a project contains `approved`, `pending`, `rejected`, and `needs_revision` requirements, RPC generates exactly `1` `'generated'` task mapped strictly to the `'approved'` requirement (`skipping` non-approved ones).
+  3. Editing the generated task's `title` and `status = 'done'` and re-running `generate_checklist_tasks_from_approved()` returns `{ createdCount: 0, skippedExistingCount: 1 }`, preserves `count = 1`, leaves edits intact, and keeps `requirements.approval_status = 'approved'` untouched.
+  4. Manual `authenticated` `INSERT` referencing the same `'approved'` requirement (`creation_mode = 'manual'`) succeeds cleanly alongside the `'generated'` task.
+  5. Manual `authenticated` `INSERT` referencing a `'pending'` requirement is rejected by trigger `enforce_checklist_requirement_approved`.
+  6. Cross-user `authenticated` invocation of `generate_checklist_tasks_from_approved()` fails with `[NOT_FOUND]`.
+  7. Rejecting the originating requirement (`approval_status = 'rejected'`) afterwards preserves both existing tasks (`count = 2`), keeps status updates and `DELETE` working under `authenticated` RLS, and leaves `0` leftover `p49_*` test users post-rollback.

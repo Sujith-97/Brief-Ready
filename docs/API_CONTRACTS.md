@@ -60,7 +60,7 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | `/api/requirements` | `GET`, `PATCH` | `uuidSchema`, `requirementPatchActionSchema` (`review` \| `edit_details`) | Implemented (`P4.6`: SSR project-scoped `GET` with hydrated evidence/clarifications & missing info; discriminated `PATCH` via `review_requirement_approval` & `update_requirement_details`, `approved -> pending` material-edit reset, archived/superseded `409` guards) |
 | `/api/clarifications` | `GET`, `POST`, `PATCH` | `uuidSchema`, `clarificationPostActionSchema`, `clarificationPatchActionSchema` | Implemented (`P4.7`: SSR project-scoped `GET` with hydrated questions/responses & missing info; strict `POST` draft question creation & `pending_review` response recording; discriminated `PATCH` for question editing/`draft -> sent`, missing-info status management, & atomic `review_clarification_response_atomic` review) |
 | `/api/brief` | `GET`, `POST`, `PATCH` | `uuidSchema`, `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Implemented (`P4.8`: SSR project-scoped `GET` with version history & scope-freshness status; deterministic `POST` via `create_requirement_brief_version` strictly filtered to approved requirements & accepted clarifications with explicit `confirmRegenerate` guard; `PATCH` via `update_requirement_brief_section` + `finalized` immutability) |
-| `/api/tasks` | `GET`, `POST`, `PATCH` | `createChecklistTaskInputSchema`, `updateChecklistTaskInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
+| `/api/tasks` | `GET`, `POST`, `PATCH`, `DELETE` | `uuidSchema`, `checklistPostActionSchema`, `createChecklistTaskInputSchema`, `generateChecklistTasksInputSchema`, `updateChecklistTaskInputSchema`, `deleteChecklistTaskInputSchema` | Implemented (`P4.9`: SSR project-scoped `GET` hydrated with requirement code/title/approval status; deterministic batch `POST` via `generate_checklist_tasks_from_approved` (`201`/`200` `meta.replayed`) + manual task creation strictly linked to approved requirements; `PATCH` status/content/assignee/dueDate updates; `DELETE` task removal) |
 | `/api/readiness` | `GET`, `POST` | `uuidSchema`, `readinessRequestSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 
 ---
@@ -235,3 +235,34 @@ Implemented in `P4.8` under the MVP-First Development Policy ([`src/services/bri
 
 - Body (`.strict()` `updateBriefSectionInputSchema`): `{ briefId, sectionId, title?, content?, status?: "draft" | "ready_for_review" | "finalized" }` (at least one updatable field required).
 - Enforces brief ownership (`404`), non-archived parent project (`409`), and `'finalized'` immutability (`409 CONFLICT`) in both `SupabaseBriefService.updateSection` and database migration `20261207000010` (`update_requirement_brief_section()` + `trg_requirement_briefs_finalized_immutable` `BEFORE UPDATE` trigger), then persists section edits or status transitions atomically and returns `{ brief }` (`200 OK`).
+
+---
+
+## Checklist & Task Management Contracts (`/api/tasks`)
+
+All requests require an authenticated Supabase SSR session (`401 UNAUTHORIZED` otherwise) and project/task ownership (`404 NOT_FOUND` otherwise). Mutations on archived projects return `409 CONFLICT`.
+
+### `GET /api/tasks?projectId=<uuid>`
+
+- Validates `projectId` (`400 VALIDATION_ERROR` if missing/invalid), verifies project ownership (`404`), and returns `{ tasks: ChecklistTask[] }` ordered by `importanceScore DESC`, `createdAt ASC`, hydrated with `creationMode` (`"generated" | "manual"`), `requirementCode`, `requirementTitle`, and `requirementApprovalStatus`.
+
+### `POST /api/tasks`
+
+Supports two strictly validated developer actions (selected via optional `action`, defaulting to `"create_task"`):
+
+1. **`action: "generate_from_approved"`** (`generateChecklistTasksInputSchema`):
+   - **Body:** `{ action: "generate_from_approved", projectId }`
+   - Calls `public.generate_checklist_tasks_from_approved(p_project_id)` atomically: requires at least one `'approved'` requirement (`422 UNPROCESSABLE_ENTITY` otherwise), creates at most one `'generated'` task per approved requirement (reusing `uq_checklist_tasks_generated_per_requirement` so retries never duplicate even after edits or completion), and returns `{ generation: { eligibleApprovedCount, createdCount, skippedExistingCount, createdTaskIds, tasks } }` with HTTP `201` when `createdCount > 0` or HTTP `200` (`meta.replayed: true`) when `createdCount === 0`.
+2. **Manual creation (`action: "create_task"` or omitted)** (`createChecklistTaskInputSchema` `.strict()`):
+   - **Body:** `{ projectId, requirementId, title, description?, priority?, importanceScore?, assigneeName?, dueDate? }` (`dueDate` strictly validated as `YYYY-MM-DD` calendar date; `importanceScore` and default `priority` derived from the linked requirement when omitted).
+   - Rejects unapproved (`pending`, `needs_revision`, `rejected`, `superseded`) or non-project requirements (`422 UNPROCESSABLE_ENTITY`) in both application service and `trg_checklist_tasks_require_approved`, inserts with `creation_mode = 'manual'`, and returns `{ task }` (`201 Created`).
+
+### `PATCH /api/tasks`
+
+- **Body (`updateChecklistTaskInputSchema` `.strict()`):** `{ taskId, title?, description?, status?, priority?, importanceScore?, assigneeName?, dueDate? }` (`requirementId` and `creationMode` cannot be reassigned).
+- Allows updating tasks even when their originating requirement subsequently became non-approved (`pending`, `needs_revision`, `rejected`, `superseded`), returns `{ task }` (`200 OK`), and never mutates requirement review state or content.
+
+### `DELETE /api/tasks`
+
+- **Input:** `?taskId=<uuid>` query parameter or `{ taskId }` JSON body (`deleteChecklistTaskInputSchema`).
+- Verifies task ownership (`404`), blocks archived projects (`409`), deletes via RLS, and returns `{ deletedTaskId, projectId }` (`200 OK`).

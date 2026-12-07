@@ -203,16 +203,32 @@ export interface BriefService {
   ): Promise<RequirementBrief>;
 }
 
+export interface ChecklistGenerationResult {
+  eligibleApprovedCount: number;
+  createdCount: number;
+  skippedExistingCount: number;
+  createdTaskIds: string[];
+  tasks: ChecklistTask[];
+}
+
 export interface ChecklistService {
   listByProject(ctx: ServiceContext, projectId: string): Promise<ChecklistTask[]>;
   createTask(
     ctx: ServiceContext,
     input: CreateChecklistTaskInput,
   ): Promise<ChecklistTask>;
+  generateFromApproved(
+    ctx: ServiceContext,
+    projectId: string,
+  ): Promise<ChecklistGenerationResult>;
   updateTask(
     ctx: ServiceContext,
     input: UpdateChecklistTaskInput,
   ): Promise<ChecklistTask>;
+  deleteTask(
+    ctx: ServiceContext,
+    taskId: string,
+  ): Promise<{ deletedTaskId: string; projectId: string }>;
 }
 
 export interface ClaimAnalysisRunInput {

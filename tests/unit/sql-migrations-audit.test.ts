@@ -171,6 +171,9 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
   const finalizedBriefImmutabilitySql = readMigration(
     "20261207000010_enforce_finalized_brief_immutability.sql",
   );
+  const checklistGenSql = readMigration(
+    "20261207000011_checklist_task_generation.sql",
+  );
 
   it("keeps baseline untouched, orders migrations chronologically, and passes balanced SQL lexing", () => {
     expect(migrationFiles).toEqual([
@@ -185,6 +188,7 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       "20261207000008_fix_analysis_run_greatest_least.sql",
       "20261207000009_project_source_write_rpcs.sql",
       "20261207000010_enforce_finalized_brief_immutability.sql",
+      "20261207000011_checklist_task_generation.sql",
     ]);
 
     for (const file of migrationFiles) {
@@ -751,12 +755,15 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       }
     }
 
-    expect(activeFunctions.size).toBe(23);
+    expect(activeFunctions.size).toBe(24);
     expect(activeFunctions.has("public.create_project_source")).toBe(true);
     expect(activeFunctions.has("public.update_project_source")).toBe(true);
     expect(activeFunctions.has("public.enforce_finalized_brief_immutability")).toBe(
       true,
     );
+    expect(
+      activeFunctions.has("public.generate_checklist_tasks_from_approved"),
+    ).toBe(true);
     for (const [fnName, activeSql] of activeFunctions.entries()) {
       expect(activeSql, `${fnName} still uses invalid pg_catalog.greatest/least`).not.toMatch(
         /pg_catalog\.(greatest|least)\s*\(/i,
@@ -1008,6 +1015,68 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
     );
     expect(stripped0010).not.toMatch(
       /\bgrant\b[^;]*?\bon\s+(?:table\s+)?public\.requirement_briefs\b/i,
+    );
+  });
+
+  it("P4.9 (000011): adds creation_mode provenance, partial unique generated index, and atomic approved-only generate_checklist_tasks_from_approved() RPC with strict ACLs", () => {
+    const stripped0011 = checklistGenSql
+      .replace(/--.*$/gm, "")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+
+    expect(stripped0011).toMatch(
+      /alter table public\.checklist_tasks\s+add column if not exists creation_mode text not null default 'manual'\s+check \(creation_mode in \('manual', 'generated'\)\);/i,
+    );
+    expect(stripped0011).toMatch(
+      /create unique index if not exists uq_checklist_tasks_generated_per_requirement\s+on public\.checklist_tasks\(project_id, requirement_id\)\s+where creation_mode = 'generated';/i,
+    );
+
+    const genRpcMatch = checklistGenSql.match(
+      /create or replace function public\.generate_checklist_tasks_from_approved\([\s\S]*?\$\$[\s\S]*?\$\$;/i,
+    );
+    expect(genRpcMatch?.[0]).toBeTruthy();
+    expect(genRpcMatch![0]).toMatch(/security definer/i);
+    expect(genRpcMatch![0]).toMatch(/set search_path = ''/i);
+
+    const genRpcBody = extractFunctionBody(
+      checklistGenSql,
+      "generate_checklist_tasks_from_approved",
+    );
+    expect(genRpcBody).toMatch(/v_user_id uuid := auth\.uid\(\)/i);
+    expect(genRpcBody).toMatch(/\[UNAUTHORIZED\]/);
+    expect(genRpcBody).toMatch(/\[VALIDATION_ERROR\]/);
+    expect(genRpcBody).toMatch(/from public\.projects p[\s\S]*for update/i);
+    expect(genRpcBody).toMatch(/\[NOT_FOUND\][\s\S]*using errcode = 'P0002'/i);
+    expect(genRpcBody).toMatch(/v_project\.status = 'archived'/i);
+    expect(genRpcBody).toMatch(/\[CONFLICT\]/);
+    expect(genRpcBody).toMatch(/if\s+v_eligible_count = 0\s+then[\s\S]*\[UNPROCESSABLE_ENTITY\]/i);
+    expect(genRpcBody).toMatch(/r\.approval_status = 'approved'/i);
+    expect(genRpcBody).toMatch(
+      /on conflict \(project_id, requirement_id\)\s+where creation_mode = 'generated'\s+do nothing/i,
+    );
+
+    for (const catalogFn of [
+      "count",
+      "left",
+      "btrim",
+      "array_agg",
+      "array_length",
+      "jsonb_build_object",
+    ]) {
+      const unqualified = new RegExp(`(?<!pg_catalog\\.)\\b${catalogFn}\\s*\\(`, "i");
+      expect(genRpcBody).not.toMatch(unqualified);
+    }
+
+    expect(stripped0011).toMatch(
+      /alter function public\.generate_checklist_tasks_from_approved\(uuid\) owner to postgres;/i,
+    );
+    expect(stripped0011).toMatch(
+      /revoke all on function public\.generate_checklist_tasks_from_approved\(uuid\) from public, anon, service_role;\s*grant execute on function public\.generate_checklist_tasks_from_approved\(uuid\) to authenticated;/i,
+    );
+    expect(stripped0011).not.toMatch(
+      /\bgrant\b[^;]*?\bto\s+[^;]*\b(public|anon|service_role)\b/i,
+    );
+    expect(stripped0011).not.toMatch(
+      /\bgrant\b[^;]*?\bon\s+(?:table\s+)?public\.checklist_tasks\b/i,
     );
   });
 });

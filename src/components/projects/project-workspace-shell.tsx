@@ -28,6 +28,18 @@ import {
 } from "@/components/brief/brief-helpers";
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
 import {
+  ChecklistTask,
+  type ChecklistTaskEditPayload,
+} from "@/components/checklist/ChecklistTask";
+import {
+  buildChecklistSummary,
+  filterChecklistTasks,
+  isValidIsoCalendarDateString,
+  removeChecklistTask,
+  resolveEligibleTaskRequirements,
+  upsertChecklistTask,
+} from "@/components/checklist/checklist-helpers";
+import {
   ClarificationCard,
   type ReviewResponseActionOptions,
   type UpdateQuestionActionPayload,
@@ -62,6 +74,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
   CLIENT_INSTRUCTION_SOURCE_TYPES,
@@ -77,6 +90,9 @@ import {
 } from "@/lib/validation";
 import type {
   BriefStatus,
+  ChecklistTask as ChecklistTaskModel,
+  ChecklistTaskPriority,
+  ChecklistTaskStatus,
   ClarificationQuestion,
   ClarificationReviewStatus,
   ClarificationStatus,
@@ -91,6 +107,10 @@ import type {
   ProjectStatus,
   Requirement,
   RequirementBrief,
+} from "@/types";
+import {
+  CHECKLIST_TASK_PRIORITIES,
+  CHECKLIST_TASK_STATUSES,
 } from "@/types";
 import type { BriefFreshnessInfo } from "@/services/types";
 import {
@@ -304,6 +324,36 @@ export function ProjectWorkspaceShell({
   >(null);
   const [updatingBriefStatus, setUpdatingBriefStatus] = React.useState(false);
 
+  // Checklist & task management state
+  const [tasks, setTasks] = React.useState<ChecklistTaskModel[]>([]);
+  const [loadingTasks, setLoadingTasks] = React.useState(true);
+  const [tasksLoadFeedback, setTasksLoadFeedback] = React.useState<
+    string | null
+  >(null);
+  const [taskActionFeedback, setTaskActionFeedback] = React.useState<{
+    type: "error" | "info";
+    message: string;
+  } | null>(null);
+  const [taskStatusFilter, setTaskStatusFilter] = React.useState<
+    "all" | ChecklistTaskStatus
+  >("all");
+  const [showGenerateTasksConfirm, setShowGenerateTasksConfirm] =
+    React.useState(false);
+  const [generatingTasks, setGeneratingTasks] = React.useState(false);
+  const [isComposingTask, setIsComposingTask] = React.useState(false);
+  const [taskRequirementId, setTaskRequirementId] = React.useState("");
+  const [taskTitleDraft, setTaskTitleDraft] = React.useState("");
+  const [taskDescriptionDraft, setTaskDescriptionDraft] = React.useState("");
+  const [taskPriorityDraft, setTaskPriorityDraft] =
+    React.useState<ChecklistTaskPriority>("medium");
+  const [taskAssigneeDraft, setTaskAssigneeDraft] = React.useState("");
+  const [taskDueDateDraft, setTaskDueDateDraft] = React.useState("");
+  const [creatingTask, setCreatingTask] = React.useState(false);
+  const [busyTaskIds, setBusyTaskIds] = React.useState<Record<string, boolean>>(
+    {},
+  );
+  const busyTaskRef = React.useRef<Record<string, boolean>>({});
+
   // Starter analysis trigger state
   const [sourceText, setSourceText] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
@@ -464,6 +514,47 @@ export function ProjectWorkspaceShell({
     }
   }, [projectId]);
 
+  const loadTasks = React.useCallback(async () => {
+    setLoadingTasks(true);
+    setTasksLoadFeedback(null);
+    try {
+      const response = await fetch(
+        `/api/tasks?projectId=${encodeURIComponent(projectId)}`,
+        {
+          cache: "no-store",
+        },
+      );
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { tasks?: ChecklistTaskModel[] };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data) {
+        setTasks([]);
+        if (
+          response.status !== 401 &&
+          response.status !== 404 &&
+          response.status !== 503
+        ) {
+          setTasksLoadFeedback(
+            extractApiErrorMessage(
+              payload.error,
+              `Checklist lookup returned HTTP ${response.status}.`,
+            ),
+          );
+        }
+        return;
+      }
+
+      setTasks(payload.data.tasks ?? []);
+    } catch {
+      setTasksLoadFeedback("Unable to load checklist tasks from /api/tasks.");
+    } finally {
+      setLoadingTasks(false);
+    }
+  }, [projectId]);
+
   const applyLoadedProject = React.useCallback((detail: ProjectDetailResult) => {
     setProject(detail.project);
     setSources(detail.sources);
@@ -524,6 +615,7 @@ export function ProjectWorkspaceShell({
     void loadRequirements();
     void loadClarifications();
     void loadBrief();
+    void loadTasks();
     return () => {
       active = false;
     };
@@ -532,6 +624,7 @@ export function ProjectWorkspaceShell({
     loadBrief,
     loadClarifications,
     loadRequirements,
+    loadTasks,
     projectId,
   ]);
 
@@ -982,6 +1075,7 @@ export function ProjectWorkspaceShell({
         loadRequirements(),
         loadClarifications(),
         loadBrief(),
+        loadTasks(),
       ]);
       if (refreshResponse.ok) {
         const refreshPayload = (await refreshResponse.json()) as {
@@ -1056,6 +1150,7 @@ export function ProjectWorkspaceShell({
         message: formatRequirementReviewNotice(updated),
       });
       void loadBrief();
+      void loadTasks();
     } catch {
       setRequirementActionFeedback({
         type: "error",
@@ -1126,6 +1221,8 @@ export function ProjectWorkspaceShell({
           updated,
         ),
       });
+      void loadBrief();
+      void loadTasks();
     } catch (error) {
       if (error instanceof Error) {
         throw error;
@@ -1717,6 +1814,342 @@ export function ProjectWorkspaceShell({
     }
   };
 
+  const requirementsById = React.useMemo(() => {
+    const map = new Map<string, Requirement>();
+    for (const req of requirements) {
+      map.set(req.id, req);
+    }
+    return map;
+  }, [requirements]);
+
+  const eligibleTaskRequirements =
+    resolveEligibleTaskRequirements(requirements);
+  const checklistSummary = buildChecklistSummary(tasks, requirementsById);
+  const filteredTasks = filterChecklistTasks(tasks, taskStatusFilter);
+
+  const existingGeneratedForApprovedCount = React.useMemo(() => {
+    const approvedIds = new Set(eligibleTaskRequirements.map((r) => r.id));
+    return tasks.filter(
+      (task) =>
+        task.creationMode === "generated" &&
+        approvedIds.has(task.requirementId),
+    ).length;
+  }, [eligibleTaskRequirements, tasks]);
+
+  const handleOpenManualTaskComposer = () => {
+    setTaskActionFeedback(null);
+    setTaskRequirementId(eligibleTaskRequirements[0]?.id ?? "");
+    setTaskTitleDraft("");
+    setTaskDescriptionDraft("");
+    setTaskPriorityDraft(
+      eligibleTaskRequirements[0]?.importance.priorityBand ?? "medium",
+    );
+    setTaskAssigneeDraft("");
+    setTaskDueDateDraft("");
+    setIsComposingTask(true);
+  };
+
+  const handleGenerateChecklistTasks = async () => {
+    if (!project || isArchived || generatingTasks) return;
+
+    setTaskActionFeedback(null);
+    setGeneratingTasks(true);
+    try {
+      const response = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate_from_approved",
+          projectId,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: {
+          generation?: {
+            eligibleApprovedCount: number;
+            createdCount: number;
+            skippedExistingCount: number;
+            tasks: ChecklistTaskModel[];
+          };
+        };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.generation) {
+        setTaskActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Checklist generation returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const gen = payload.data.generation;
+      setTasks(gen.tasks);
+      setShowGenerateTasksConfirm(false);
+      setTaskActionFeedback({
+        type: "info",
+        message:
+          gen.createdCount > 0
+            ? `Generated ${gen.createdCount} checklist task(s) from ${gen.eligibleApprovedCount} approved requirement(s) (${gen.skippedExistingCount} existing generated task(s) preserved).`
+            : `All ${gen.eligibleApprovedCount} approved requirement(s) already have generated tasks (${gen.skippedExistingCount} preserved without duplicates).`,
+      });
+    } catch {
+      setTaskActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/tasks.",
+      });
+    } finally {
+      setGeneratingTasks(false);
+    }
+  };
+
+  const handleCreateManualTask = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!project || isArchived || creatingTask) return;
+
+    const trimmedTitle = taskTitleDraft.trim();
+    if (!taskRequirementId) {
+      setTaskActionFeedback({
+        type: "error",
+        message: "Select an approved requirement to link this task.",
+      });
+      return;
+    }
+    if (!trimmedTitle) {
+      setTaskActionFeedback({
+        type: "error",
+        message: "Task title is required.",
+      });
+      return;
+    }
+    const trimmedDueDate = taskDueDateDraft.trim();
+    if (trimmedDueDate && !isValidIsoCalendarDateString(trimmedDueDate)) {
+      setTaskActionFeedback({
+        type: "error",
+        message: "Due date must be a valid calendar date (YYYY-MM-DD).",
+      });
+      return;
+    }
+
+    setTaskActionFeedback(null);
+    setCreatingTask(true);
+    try {
+      const response = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId,
+          requirementId: taskRequirementId,
+          title: trimmedTitle,
+          description: taskDescriptionDraft.trim(),
+          priority: taskPriorityDraft,
+          assigneeName: taskAssigneeDraft.trim() || null,
+          dueDate: trimmedDueDate || null,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { task?: ChecklistTaskModel };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.task) {
+        setTaskActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Task creation returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const created = payload.data.task;
+      setTasks((prev) => upsertChecklistTask(prev, created));
+      setIsComposingTask(false);
+      setTaskTitleDraft("");
+      setTaskDescriptionDraft("");
+      setTaskAssigneeDraft("");
+      setTaskDueDateDraft("");
+      setTaskActionFeedback({
+        type: "info",
+        message: `Added developer-created task "${created.title}".`,
+      });
+      await loadTasks();
+    } catch {
+      setTaskActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/tasks.",
+      });
+    } finally {
+      setCreatingTask(false);
+    }
+  };
+
+  const handleChecklistStatusChange = async (
+    taskId: string,
+    nextStatus: ChecklistTaskStatus,
+  ) => {
+    if (!project || isArchived || busyTaskRef.current[taskId]) return;
+
+    setTaskActionFeedback(null);
+    busyTaskRef.current[taskId] = true;
+    setBusyTaskIds((prev) => ({ ...prev, [taskId]: true }));
+
+    try {
+      const response = await fetch("/api/tasks", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId, status: nextStatus }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { task?: ChecklistTaskModel };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.task) {
+        setTaskActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Task update returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const updated = payload.data.task;
+      setTasks((prev) => upsertChecklistTask(prev, updated));
+      setTaskActionFeedback({
+        type: "info",
+        message: `Task "${updated.title}" moved to ${updated.status.replaceAll("_", " ")}.`,
+      });
+    } catch {
+      setTaskActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/tasks.",
+      });
+    } finally {
+      delete busyTaskRef.current[taskId];
+      setBusyTaskIds((prev) => {
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+    }
+  };
+
+  const handleChecklistTaskEdit = async (input: ChecklistTaskEditPayload) => {
+    if (!project || isArchived || busyTaskRef.current[input.taskId]) return;
+
+    setTaskActionFeedback(null);
+    busyTaskRef.current[input.taskId] = true;
+    setBusyTaskIds((prev) => ({ ...prev, [input.taskId]: true }));
+
+    try {
+      const response = await fetch("/api/tasks", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { task?: ChecklistTaskModel };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.task) {
+        setTaskActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Task update returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const updated = payload.data.task;
+      setTasks((prev) => upsertChecklistTask(prev, updated));
+      setTaskActionFeedback({
+        type: "info",
+        message: `Saved edits for "${updated.title}".`,
+      });
+    } catch {
+      setTaskActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/tasks.",
+      });
+    } finally {
+      delete busyTaskRef.current[input.taskId];
+      setBusyTaskIds((prev) => {
+        const next = { ...prev };
+        delete next[input.taskId];
+        return next;
+      });
+    }
+  };
+
+  const handleDeleteChecklistTask = async (taskId: string) => {
+    if (!project || isArchived || busyTaskRef.current[taskId]) return;
+
+    setTaskActionFeedback(null);
+    busyTaskRef.current[taskId] = true;
+    setBusyTaskIds((prev) => ({ ...prev, [taskId]: true }));
+
+    try {
+      const response = await fetch(
+        `/api/tasks?taskId=${encodeURIComponent(taskId)}`,
+        {
+          method: "DELETE",
+        },
+      );
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok) {
+        setTaskActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Task deletion returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      setTasks((prev) => removeChecklistTask(prev, taskId));
+      setTaskActionFeedback({
+        type: "info",
+        message: "Checklist task deleted.",
+      });
+    } catch {
+      setTaskActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/tasks.",
+      });
+    } finally {
+      delete busyTaskRef.current[taskId];
+      setBusyTaskIds((prev) => {
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+    }
+  };
+
   const statusBadge = project
     ? PROJECT_STATUS_BADGE[project.status]
     : null;
@@ -1744,7 +2177,9 @@ export function ProjectWorkspaceShell({
                     ? `${tab.label} (${clarificationSummary.totalQuestions})`
                     : tab.id === "brief" && brief
                       ? `${tab.label} (v${brief.version})`
-                      : tab.label}
+                      : tab.id === "checklist" && checklistSummary.total > 0
+                        ? `${tab.label} (${checklistSummary.doneCount}/${checklistSummary.total})`
+                        : tab.label}
               </span>
             </Button>
           );
@@ -3367,11 +3802,431 @@ export function ProjectWorkspaceShell({
       ) : null}
 
       {activeTab === "checklist" ? (
-        <EmptyState
-          icon={CheckSquare}
-          title="No checklist tasks created yet"
-          description="Only developer-approved requirements can be converted into implementation checklist tasks."
-        />
+        <div className="space-y-6">
+          <Card>
+            <CardHeader className="space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle className="text-base">
+                    Execution Checklist &amp; Approved Scope Tasks
+                  </CardTitle>
+                  <CardDescription>
+                    Checklist tasks can only be generated from or linked to
+                    developer-approved requirements. Completing tasks tracks
+                    engineering delivery without mutating requirement approval.
+                  </CardDescription>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    disabled={
+                      isArchived ||
+                      generatingTasks ||
+                      eligibleTaskRequirements.length === 0
+                    }
+                    onClick={() => {
+                      setTaskActionFeedback(null);
+                      setShowGenerateTasksConfirm(true);
+                    }}
+                  >
+                    <ListChecks className="h-3.5 w-3.5" />
+                    <span>Generate Tasks</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      isArchived || eligibleTaskRequirements.length === 0
+                    }
+                    onClick={handleOpenManualTaskComposer}
+                  >
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    <span>New Manual Task</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={loadingTasks}
+                    onClick={() => void loadTasks()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{loadingTasks ? "Loading..." : "Refresh"}</span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-foreground">
+                    Overall Completion Progress:{" "}
+                    {checklistSummary.doneCount}/{checklistSummary.total}{" "}
+                    task(s) ({checklistSummary.completionPercent}%)
+                  </span>
+                  <span className="text-muted-foreground">
+                    Generated: {checklistSummary.generatedCount} · Developer-Created:{" "}
+                    {checklistSummary.manualCount}
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
+                  <div
+                    className="h-full bg-emerald-600 transition-all"
+                    style={{ width: `${checklistSummary.completionPercent}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="secondary">
+                  Todo: {checklistSummary.todoCount}
+                </Badge>
+                <Badge variant="info">
+                  In Progress: {checklistSummary.inProgressCount}
+                </Badge>
+                <Badge variant="destructive">
+                  Blocked: {checklistSummary.blockedCount}
+                </Badge>
+                <Badge variant="success">
+                  Done: {checklistSummary.doneCount}
+                </Badge>
+                {checklistSummary.staleOriginCount > 0 ? (
+                  <Badge variant="warning">
+                    Non-Approved Origin Warning:{" "}
+                    {checklistSummary.staleOriginCount}
+                  </Badge>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {(
+                  [
+                    { id: "all", label: `All Tasks (${checklistSummary.total})` },
+                    ...CHECKLIST_TASK_STATUSES.map((statusOption) => ({
+                      id: statusOption,
+                      label: `${statusOption.replaceAll("_", " ")} (${
+                        statusOption === "todo"
+                          ? checklistSummary.todoCount
+                          : statusOption === "in_progress"
+                            ? checklistSummary.inProgressCount
+                            : statusOption === "blocked"
+                              ? checklistSummary.blockedCount
+                              : checklistSummary.doneCount
+                      })`,
+                    })),
+                  ] as Array<{ id: "all" | ChecklistTaskStatus; label: string }>
+                ).map((option) => (
+                  <Button
+                    key={option.id}
+                    type="button"
+                    size="sm"
+                    variant={
+                      taskStatusFilter === option.id ? "default" : "outline"
+                    }
+                    className="capitalize"
+                    onClick={() => setTaskStatusFilter(option.id)}
+                  >
+                    {option.label}
+                  </Button>
+                ))}
+              </div>
+            </CardHeader>
+
+            {tasksLoadFeedback ||
+            taskActionFeedback ||
+            eligibleTaskRequirements.length === 0 ? (
+              <CardContent className="pt-0 space-y-2">
+                {tasksLoadFeedback ? (
+                  <p
+                    role="status"
+                    className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                  >
+                    {tasksLoadFeedback}
+                  </p>
+                ) : null}
+                {taskActionFeedback ? (
+                  <p
+                    role="status"
+                    className={`rounded-md border px-3 py-2 text-xs ${
+                      taskActionFeedback.type === "error"
+                        ? "border-red-200 bg-red-50 text-red-800"
+                        : "border-blue-200 bg-blue-50 text-blue-800"
+                    }`}
+                  >
+                    {taskActionFeedback.message}
+                  </p>
+                ) : null}
+                {eligibleTaskRequirements.length === 0 ? (
+                  <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    Approve at least one requirement on the Requirements tab to
+                    generate or add checklist tasks.
+                  </p>
+                ) : null}
+              </CardContent>
+            ) : null}
+          </Card>
+
+          {showGenerateTasksConfirm ? (
+            <Card className="border-blue-200 bg-blue-50/40">
+              <CardHeader className="space-y-1.5">
+                <CardTitle className="text-base">
+                  Generate Checklist Tasks from Approved Requirements
+                </CardTitle>
+                <CardDescription>
+                  Found {eligibleTaskRequirements.length} developer-approved
+                  requirement(s).{" "}
+                  {existingGeneratedForApprovedCount > 0
+                    ? `${existingGeneratedForApprovedCount} already have a generated task and will NOT be duplicated or overwritten.`
+                    : "One checklist task will be generated deterministically per approved requirement."}{" "}
+                  Pending, needs-revision, rejected, and superseded requirements
+                  are excluded.
+                </CardDescription>
+              </CardHeader>
+              <CardFooter className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isArchived || generatingTasks}
+                  onClick={() => void handleGenerateChecklistTasks()}
+                >
+                  <ListChecks className="h-3.5 w-3.5" />
+                  <span>
+                    {generatingTasks
+                      ? "Generating..."
+                      : "Confirm & Generate Tasks"}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={generatingTasks}
+                  onClick={() => setShowGenerateTasksConfirm(false)}
+                >
+                  Cancel
+                </Button>
+              </CardFooter>
+            </Card>
+          ) : null}
+
+          {isComposingTask ? (
+            <Card className="border-border">
+              <form onSubmit={(event) => void handleCreateManualTask(event)}>
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    Create Developer Checklist Task
+                  </CardTitle>
+                  <CardDescription>
+                    Add a manual implementation task anchored to an approved
+                    requirement. Manual tasks carry a Developer-Created badge so
+                    they remain distinct from auto-generated tasks.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  <div className="space-y-1">
+                    <Label htmlFor="manual-task-req">
+                      Linked Approved Requirement
+                    </Label>
+                    <Select
+                      id="manual-task-req"
+                      value={taskRequirementId}
+                      onChange={(event) => {
+                        const nextId = event.target.value;
+                        setTaskRequirementId(nextId);
+                        const match = requirementsById.get(nextId);
+                        if (match) {
+                          setTaskPriorityDraft(match.importance.priorityBand);
+                        }
+                      }}
+                    >
+                      {eligibleTaskRequirements.map((req) => (
+                        <option key={req.id} value={req.id}>
+                          {req.code} — {req.title} (score{" "}
+                          {req.importance.weightedScore.toFixed(1)})
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label htmlFor="manual-task-title">Task Title</Label>
+                    <Input
+                      id="manual-task-title"
+                      value={taskTitleDraft}
+                      onChange={(event) => setTaskTitleDraft(event.target.value)}
+                      placeholder="e.g. Write integration tests for OAuth callback validation"
+                      maxLength={200}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label htmlFor="manual-task-desc">
+                      Description (optional)
+                    </Label>
+                    <Textarea
+                      id="manual-task-desc"
+                      value={taskDescriptionDraft}
+                      onChange={(event) =>
+                        setTaskDescriptionDraft(event.target.value)
+                      }
+                      placeholder="Implementation details or verification notes..."
+                      rows={2}
+                      maxLength={4000}
+                    />
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-task-priority">Priority</Label>
+                      <Select
+                        id="manual-task-priority"
+                        value={taskPriorityDraft}
+                        onChange={(event) =>
+                          setTaskPriorityDraft(
+                            event.target.value as ChecklistTaskPriority,
+                          )
+                        }
+                      >
+                        {CHECKLIST_TASK_PRIORITIES.map((prio) => (
+                          <option key={prio} value={prio}>
+                            {prio}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-task-assignee">
+                        Assignee (optional)
+                      </Label>
+                      <Input
+                        id="manual-task-assignee"
+                        value={taskAssigneeDraft}
+                        onChange={(event) =>
+                          setTaskAssigneeDraft(event.target.value)
+                        }
+                        placeholder="Developer name"
+                        maxLength={120}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-task-due">
+                        Due Date (YYYY-MM-DD)
+                      </Label>
+                      <Input
+                        id="manual-task-due"
+                        value={taskDueDateDraft}
+                        onChange={(event) =>
+                          setTaskDueDateDraft(event.target.value)
+                        }
+                        placeholder="2026-12-20"
+                        maxLength={10}
+                        className="font-mono"
+                      />
+                    </div>
+                  </div>
+                </CardContent>
+                <CardFooter className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={
+                      isArchived ||
+                      creatingTask ||
+                      !taskRequirementId ||
+                      !taskTitleDraft.trim()
+                    }
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{creatingTask ? "Creating..." : "Create Task"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={creatingTask}
+                    onClick={() => setIsComposingTask(false)}
+                  >
+                    Cancel
+                  </Button>
+                </CardFooter>
+              </form>
+            </Card>
+          ) : null}
+
+          {loadingTasks && tasks.length === 0 ? (
+            <Card>
+              <CardContent className="py-8 text-center text-xs text-muted-foreground">
+                Loading checklist tasks...
+              </CardContent>
+            </Card>
+          ) : tasks.length === 0 ? (
+            <EmptyState
+              icon={CheckSquare}
+              title="No checklist tasks created yet"
+              description="Generate tasks deterministically from developer-approved requirements or add a manual task linked to approved scope."
+              action={
+                eligibleTaskRequirements.length > 0 ? (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={isArchived}
+                      onClick={() => setShowGenerateTasksConfirm(true)}
+                    >
+                      <ListChecks className="h-3.5 w-3.5" />
+                      <span>Generate Tasks</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isArchived}
+                      onClick={handleOpenManualTaskComposer}
+                    >
+                      <PlusCircle className="h-3.5 w-3.5" />
+                      <span>New Manual Task</span>
+                    </Button>
+                  </div>
+                ) : undefined
+              }
+            />
+          ) : filteredTasks.length === 0 ? (
+            <Card>
+              <CardContent className="py-8 text-center text-xs text-muted-foreground">
+                No checklist tasks match the selected status filter.
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {filteredTasks.map((task) => {
+                const originReq = requirementsById.get(task.requirementId);
+                return (
+                  <ChecklistTask
+                    key={task.id}
+                    task={task}
+                    originatingRequirement={
+                      originReq
+                        ? {
+                            code: originReq.code,
+                            title: originReq.title,
+                            approvalStatus: originReq.approvalStatus,
+                          }
+                        : null
+                    }
+                    actionsDisabled={isArchived}
+                    busy={Boolean(busyTaskIds[task.id])}
+                    onStatusChange={handleChecklistStatusChange}
+                    onEditTask={handleChecklistTaskEdit}
+                    onDeleteTask={handleDeleteChecklistTask}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </div>
       ) : null}
 
       {activeTab === "readiness" ? <ReadinessPanel assessment={null} /> : null}
