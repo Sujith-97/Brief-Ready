@@ -290,6 +290,24 @@ export interface AnalysisRunSource {
   createdAt: string;
 }
 
+export interface AnalysisRunSourceSnapshot extends AnalysisRunSource {
+  projectId: string;
+  ownerId: string;
+  sourceText: string;
+}
+
+export interface AnalysisRunModelMetadata {
+  model: string;
+  promptVersions: Record<string, string>;
+}
+
+export interface AnalysisRunPersistedIds {
+  requirementIds: string[];
+  missingInfoIds: string[];
+  clarificationQuestionIds: string[];
+  supersededRequirementIds: string[];
+}
+
 export interface AnalysisRunRecord {
   id: string;
   projectId: string;
@@ -341,6 +359,21 @@ export interface PublicAnalysisRunState {
   sources: AnalysisRunSource[];
   analysisSummary?: string | null;
   resultSummary?: AnalysisRunResultSummary | null;
+  completedAt?: string | null;
+  modelName?: string;
+  promptVersions?: Record<string, string>;
+}
+
+export interface CompletedAnalysisRunResponseData {
+  outcome: "completed";
+  run: PublicAnalysisRunState;
+  analysisSummary: string;
+  resultSummary: AnalysisRunResultSummary;
+  persisted: AnalysisRunPersistedIds;
+  requirements: Requirement[];
+  missingInformation: MissingInformation[];
+  clarificationQuestions: ClarificationQuestion[];
+  modelMetadata: AnalysisRunModelMetadata;
 }
 
 export type AnalysisRunLifecycleOutcome =
@@ -348,10 +381,16 @@ export type AnalysisRunLifecycleOutcome =
   | "already_running"
   | "completed";
 
-export interface AnalysisRunLifecycleResponseData {
-  outcome: AnalysisRunLifecycleOutcome;
-  run: PublicAnalysisRunState;
-}
+export type AnalysisRunLifecycleResponseData =
+  | {
+      outcome: "claimed" | "already_running";
+      run: PublicAnalysisRunState;
+    }
+  | CompletedAnalysisRunResponseData
+  | {
+      outcome: "completed";
+      run: PublicAnalysisRunState;
+    };
 
 export interface ProjectWorkflowProgress {
   projectId: string;

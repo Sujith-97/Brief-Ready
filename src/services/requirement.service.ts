@@ -44,11 +44,13 @@ export interface MapAiRequirementProvenanceOptions {
  * Deterministically resolves an AI-extracted evidence item to its originating
  * `AnalysisRunSource` row so persistence never drops or guesses source-slot lineage.
  */
-export function resolveAnalysisRunSourceForAiEvidence(
+export function resolveAnalysisRunSourceForAiEvidence<
+  TSource extends AnalysisRunSourceRef,
+>(
   item: AiSourceEvidence,
   analysisRunId: string,
-  runSources: readonly AnalysisRunSourceRef[],
-): AnalysisRunSourceRef {
+  runSources: readonly TSource[],
+): TSource {
   if (runSources.length === 0) {
     throw new DomainInvariantError(
       `Cannot map AI evidence for analysis run ${analysisRunId} without registered AnalysisRunSource records.`,

@@ -1,13 +1,21 @@
+import type {
+  AnalyzeRequirementsDependencies,
+  AnalyzeRequirementsInput,
+  AnalyzeRequirementsResult,
+} from "@/lib/ai/analyze-requirements";
 import type { AppSupabaseClient } from "@/lib/supabase/server";
 import type {
   AiAnalysisStructuredOutput,
   AiExtractedRequirement,
   AiMissingDecision,
   AnalysisRunLifecycleResponseData,
+  AnalysisRunResultSummary,
   AnalysisRunSource,
+  AnalysisRunSourceSnapshot,
   ChecklistTask,
   ClarificationQuestion,
   ClarificationResponse,
+  CompletedAnalysisRunResponseData,
   CreateProjectSourceResult,
   MissingInformation,
   Project,
@@ -290,9 +298,70 @@ export interface AnalysisRunService {
     ctx: ServiceContext,
     input: FailAnalysisRunInput,
   ): Promise<FailAnalysisRunResult>;
+  loadClaimedRunSourceSnapshots(
+    ctx: ServiceContext,
+    handle: Pick<ClaimedAnalysisRunHandle, "runId" | "projectId" | "sources">,
+  ): Promise<AnalysisRunSourceSnapshot[]>;
+  hydrateCompletedRunResult(
+    ctx: ServiceContext,
+    run: Pick<
+      PublicAnalysisRunState,
+      | "runId"
+      | "projectId"
+      | "reanalysisMode"
+      | "attemptNumber"
+      | "projectName"
+      | "projectSummary"
+      | "sources"
+    > & {
+      analysisSummary?: string | null;
+      resultSummary?: AnalysisRunResultSummary | null;
+      completedAt?: string | null;
+      modelName?: string;
+      promptVersions?: Record<string, string>;
+      supersededRequirementIds?: string[];
+    },
+    options?: { replayed?: boolean },
+  ): Promise<CompletedAnalysisRunResponseData>;
   toPublicRunResponse(
     result: ClaimAnalysisRunResult,
   ): AnalysisRunLifecycleResponseData;
+}
+
+export interface RunAnalysisExecutionInput {
+  idempotencyKey: string;
+  payload: RunAnalysisPayload;
+  modelName?: string;
+  promptVersions?: Record<string, string>;
+  leaseSeconds?: number;
+  extendSeconds?: number;
+  hardExecutionLimitMs?: number;
+  renewThresholdMs?: number;
+  heartbeatIntervalMs?: number;
+  maxConsecutiveRenewalFailures?: number;
+  nowMs?: () => number;
+}
+
+export type RunAnalysisExecutionResult =
+  | {
+      status: 200;
+      replayed: true;
+      data: {
+        outcome: "already_running";
+        run: PublicAnalysisRunState;
+      };
+    }
+  | {
+      status: 200;
+      replayed: boolean;
+      data: CompletedAnalysisRunResponseData;
+    };
+
+export interface AnalysisOrchestrationService {
+  executeAnalysis(
+    ctx: ServiceContext,
+    input: RunAnalysisExecutionInput,
+  ): Promise<RunAnalysisExecutionResult>;
 }
 
 export interface ReadinessService {
@@ -311,6 +380,10 @@ export interface ExtractionInput {
 }
 
 export interface RequirementExtractionService {
+  analyze(
+    input: AnalyzeRequirementsInput,
+    dependencies?: AnalyzeRequirementsDependencies,
+  ): Promise<AnalyzeRequirementsResult>;
   extract(input: ExtractionInput): Promise<AiAnalysisStructuredOutput>;
 }
 

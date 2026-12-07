@@ -15,6 +15,10 @@ export function sanitizeErrorMessage(message: string): string {
       /\bpostgres(?:ql)?:\/\/[^\s"']+/gi,
       "postgresql://[REDACTED]",
     )
+    .replace(
+      /"(?:rawText|sourceText|authorization|apiKey|password|claimToken|p_claim_token)"\s*:\s*"[^"]*"/gi,
+      '"redacted":"[REDACTED]"',
+    )
     .replace(/DETAIL:\s*[^\n]+/gi, "DETAIL: [REDACTED]")
     .trim();
 

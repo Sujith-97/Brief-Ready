@@ -16,6 +16,7 @@ import { GET as getReadiness } from "@/app/api/readiness/route";
 import { GET as listRequirements, PATCH as approveRequirement } from "@/app/api/requirements/route";
 import { POST as createTask } from "@/app/api/tasks/route";
 import type { AppSupabaseClient } from "@/lib/supabase/server";
+import { requirementExtractionService } from "@/services";
 
 const mockRequireAuthenticatedUser = vi.fn();
 
@@ -180,10 +181,181 @@ describe("starter API route handlers", () => {
     expect(res.headers.get("x-request-id")).toBe("req-analysis-missing-key");
   });
 
-  it("claims valid multi-source analysis requests via claim_analysis_run RPC without running Gemini", async () => {
+  it("executes multi-source analysis requests through claim -> snapshot hydration -> Gemini -> atomic persistence without service_role", async () => {
     const runId = "77777777-7777-4777-8777-111111111111";
     const claimToken = "88888888-8888-4888-8888-111111111111";
+    const reqId = "bbbb1111-1111-4111-8111-111111111111";
+    const evId = "cccc1111-1111-4111-8111-111111111111";
+    const src1Id = "99999999-9999-4999-8999-111111111111";
+    const src2Id = "99999999-9999-4999-8999-222222222222";
+    const source1Text =
+      "Users authenticate with email and password and manage team workspaces.";
+    const source2Text =
+      "Audit trail exports must be downloadable by organization owners only.";
     const capturedRpc: Array<{ fn: string; params: Record<string, unknown> }> = [];
+    const nowIso = "2026-12-07T16:00:00.000Z";
+
+    const tables = {
+      analysis_runs: [
+        {
+          id: runId,
+          project_id: VALID_UUID,
+          owner_id: "user-123",
+          reanalysis_mode: "supersede_pending",
+          status: "running",
+          attempt_number: 1,
+          project_summary_used: "Portal scope",
+          prompt_versions: {
+            extraction: "extract-requirements-v5",
+            classification: "classify-requirements-v8",
+            missingInfo: "analyze-missing-info-v7",
+          },
+          model_name: "gemini-2.5-flash",
+          analysis_summary: null as string | null,
+          result_summary: null as Record<string, unknown> | null,
+          completed_at: null as string | null,
+        },
+      ],
+      analysis_run_sources: [
+        {
+          id: src1Id,
+          analysis_run_id: runId,
+          project_source_id: "aaaaaaaa-aaaa-4aaa-8aaa-111111111111",
+          project_id: VALID_UUID,
+          owner_id: "user-123",
+          source_temp_key: "src-1",
+          source_label: "Product Brief",
+          source_type: "document",
+          source_text: source1Text,
+          character_count: source1Text.length,
+          order_index: 0,
+          created_at: nowIso,
+        },
+        {
+          id: src2Id,
+          analysis_run_id: runId,
+          project_source_id: "aaaaaaaa-aaaa-4aaa-8aaa-222222222222",
+          project_id: VALID_UUID,
+          owner_id: "user-123",
+          source_temp_key: "src-2",
+          source_label: "Client Clarification Email",
+          source_type: "email",
+          source_text: source2Text,
+          character_count: source2Text.length,
+          order_index: 1,
+          created_at: nowIso,
+        },
+      ],
+      requirements: [] as Array<Record<string, unknown>>,
+      requirement_evidence: [] as Array<Record<string, unknown>>,
+      missing_information: [] as Array<Record<string, unknown>>,
+      clarification_questions: [] as Array<Record<string, unknown>>,
+      clarification_responses: [] as Array<Record<string, unknown>>,
+    };
+
+    const analyzeSpy = vi
+      .spyOn(requirementExtractionService, "analyze")
+      .mockResolvedValueOnce({
+        projectId: VALID_UUID,
+        analysisSummary:
+          "Extracted workspace authentication backed by Product Brief.",
+        structuredOutput: {
+          analysisSummary:
+            "Extracted workspace authentication backed by Product Brief.",
+          confirmedRequirements: [
+            {
+              tempKey: "req-1",
+              title: "Email/password authentication",
+              description:
+                "Users authenticate with email and password and manage team workspaces.",
+              category: "functional",
+              classification: "confirmed",
+              importanceFactors: {
+                scopeImpact: 8,
+                timeCostImpact: 5,
+                dependencyImpact: 8,
+                urgency: 7,
+              },
+              factorRationales: {
+                scopeImpact: "Core login boundary",
+                timeCostImpact: "Moderate effort",
+                dependencyImpact: "Blocks workspace roles",
+                urgency: "MVP blocker",
+              },
+              evidence: [
+                {
+                  sourceType: "document",
+                  sourceLabel: "Product Brief",
+                  excerpt:
+                    "Users authenticate with email and password and manage team workspaces.",
+                  locationHint: "Line 1",
+                  confidenceNote: "Explicit statement",
+                },
+              ],
+              ambiguityNotes: null,
+            },
+          ],
+          unclearRequirements: [],
+          missingDecisions: [],
+          clarificationQuestions: [],
+          modelMetadata: {
+            model: "gemini-2.5-flash",
+            promptVersion:
+              "extract-requirements-v5+classify-requirements-v8+analyze-missing-info-v7",
+          },
+        },
+        requirements: [
+          {
+            tempKey: "req-1",
+            requirement: {
+              projectId: VALID_UUID,
+              code: "REQ-001",
+              title: "Email/password authentication",
+              description:
+                "Users authenticate with email and password and manage team workspaces.",
+              category: "functional",
+              classification: "confirmed",
+              approvalStatus: "pending",
+              importance: {
+                factors: {
+                  scopeImpact: 8,
+                  timeCostImpact: 5,
+                  dependencyImpact: 8,
+                  urgency: 7,
+                },
+                weightedScore: 7.15,
+                priorityBand: "high",
+                rationale: "Scope (8/10): Core login boundary",
+              },
+              evidence: [
+                {
+                  id: "REQ-001-ev-1",
+                  sourceType: "document",
+                  sourceLabel: "Product Brief",
+                  excerpt:
+                    "Users authenticate with email and password and manage team workspaces.",
+                  locationHint: "Line 1",
+                  confidenceNote: "Explicit statement",
+                },
+              ],
+              clarificationIds: [],
+              reviewerNotes: null,
+              approvedBy: null,
+              approvedAt: null,
+            },
+          },
+        ],
+        missingDecisions: [],
+        clarificationQuestions: [],
+        modelMetadata: {
+          model: "gemini-2.5-flash",
+          promptVersions: {
+            extraction: "extract-requirements-v5",
+            classification: "classify-requirements-v8",
+            missingInfo: "analyze-missing-info-v7",
+          },
+        },
+      });
 
     mockRequireAuthenticatedUser.mockResolvedValue({
       ok: true,
@@ -191,104 +363,250 @@ describe("starter API route handlers", () => {
       supabase: {
         async rpc(fn: string, params: Record<string, unknown>) {
           capturedRpc.push({ fn, params });
+          if (fn === "claim_analysis_run") {
+            return {
+              data: {
+                replayed: false,
+                runId,
+                projectId: VALID_UUID,
+                status: "running",
+                reanalysisMode: "supersede_pending",
+                attemptNumber: 1,
+                claimToken,
+                leaseExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+                projectName: "Alpha Portal",
+                projectSummary: "Portal scope",
+                sources: tables.analysis_run_sources.map((s) => ({
+                  id: s.id,
+                  analysisRunId: s.analysis_run_id,
+                  projectSourceId: s.project_source_id,
+                  sourceTempKey: s.source_temp_key,
+                  sourceLabel: s.source_label,
+                  sourceType: s.source_type,
+                  characterCount: s.character_count,
+                  orderIndex: s.order_index,
+                  createdAt: s.created_at,
+                })),
+              },
+              error: null,
+            };
+          }
+
+          const summary = {
+            runId,
+            projectId: VALID_UUID,
+            reanalysisMode: "supersede_pending",
+            status: "completed",
+            confirmedCount: 1,
+            unclearCount: 0,
+            missingInfoCount: 0,
+            clarificationQuestionCount: 0,
+            supersededCount: 0,
+            duplicateCandidateCount: 0,
+          };
+          tables.analysis_runs[0]!.status = "completed";
+          tables.analysis_runs[0]!.analysis_summary = String(
+            params.p_analysis_summary,
+          );
+          tables.analysis_runs[0]!.result_summary = summary;
+          tables.analysis_runs[0]!.completed_at = "2026-12-07T16:00:10.000Z";
+          tables.requirements.push({
+            id: reqId,
+            project_id: VALID_UUID,
+            owner_id: "user-123",
+            code: "REQ-001",
+            title: "Email/password authentication",
+            description:
+              "Users authenticate with email and password and manage team workspaces.",
+            category: "functional",
+            classification: "confirmed",
+            approval_status: "pending",
+            scope_impact: 8,
+            time_cost_impact: 5,
+            dependency_impact: 8,
+            urgency: 7,
+            weighted_importance_score: 7.15,
+            priority_band: "high",
+            importance_rationale: "Scope (8/10): Core login boundary",
+            factor_rationales: {
+              scopeImpact: "Core login boundary",
+              timeCostImpact: "Moderate effort",
+              dependencyImpact: "Blocks workspace roles",
+              urgency: "MVP blocker",
+            },
+            reviewer_notes: null,
+            approved_by: null,
+            approved_at: null,
+            analysis_run_id: runId,
+            ambiguity_notes: null,
+            superseded_by_run_id: null,
+            superseded_at: null,
+            conflicts_with_requirement_id: null,
+            conflict_kind: null,
+            conflict_note: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+          tables.requirement_evidence.push({
+            id: evId,
+            requirement_id: reqId,
+            project_id: VALID_UUID,
+            owner_id: "user-123",
+            source_type: "document",
+            source_label: "Product Brief",
+            excerpt:
+              "Users authenticate with email and password and manage team workspaces.",
+            location_hint: "Line 1",
+            confidence_note: "Explicit statement",
+            analysis_run_id: runId,
+            analysis_run_source_id: src1Id,
+            source_temp_key: "src-1",
+            project_source_id: "aaaaaaaa-aaaa-4aaa-8aaa-111111111111",
+            clarification_response_id: null,
+            start_offset: null,
+            end_offset: null,
+            created_at: nowIso,
+          });
+
           return {
             data: {
-              replayed: false,
-              runId,
-              projectId: VALID_UUID,
-              status: "running",
-              reanalysisMode: "supersede_pending",
-              attemptNumber: 1,
-              claimToken,
-              leaseExpiresAt: "2026-12-07T16:05:00.000Z",
-              projectName: "Alpha Portal",
-              projectSummary: "Portal scope",
-              sources: [
-                {
-                  id: "99999999-9999-4999-8999-111111111111",
-                  analysisRunId: runId,
-                  projectSourceId: "aaaaaaaa-aaaa-4aaa-8aaa-111111111111",
-                  sourceTempKey: "src-1",
-                  sourceLabel: "Product Brief",
-                  sourceType: "document",
-                  characterCount: 69,
-                  orderIndex: 0,
-                  createdAt: "2026-12-07T16:00:00.000Z",
-                },
-                {
-                  id: "99999999-9999-4999-8999-222222222222",
-                  analysisRunId: runId,
-                  projectSourceId: "aaaaaaaa-aaaa-4aaa-8aaa-222222222222",
-                  sourceTempKey: "src-2",
-                  sourceLabel: "Client Clarification Email",
-                  sourceType: "email",
-                  characterCount: 66,
-                  orderIndex: 1,
-                  createdAt: "2026-12-07T16:00:00.000Z",
-                },
-              ],
+              analysisRun: {
+                id: runId,
+                projectId: VALID_UUID,
+                status: "completed",
+                attemptNumber: 1,
+                reanalysisMode: "supersede_pending",
+                analysisSummary: String(params.p_analysis_summary),
+                resultSummary: summary,
+                completedAt: "2026-12-07T16:00:10.000Z",
+              },
+              persisted: {
+                requirementIds: [reqId],
+                missingInfoIds: [],
+                clarificationQuestionIds: [],
+                supersededRequirementIds: [],
+              },
+              tempKeyMap: {
+                requirements: { "req-1": reqId },
+                missingDecisions: {},
+              },
             },
             error: null,
           };
         },
+        from(table: keyof typeof tables) {
+          const eqs: Record<string, unknown> = {};
+          const ins: Record<string, unknown[]> = {};
+          const rowsSource = () => (tables[table] ?? []) as Array<Record<string, unknown>>;
+          const chain = {
+            select() {
+              return chain;
+            },
+            eq(col: string, val: unknown) {
+              eqs[col] = val;
+              return chain;
+            },
+            in(col: string, vals: unknown[]) {
+              ins[col] = vals;
+              return chain;
+            },
+            order() {
+              return chain;
+            },
+            async maybeSingle() {
+              const rows = rowsSource().filter(
+                (r) =>
+                  Object.entries(eqs).every(([k, v]) => r[k] === v) &&
+                  Object.entries(ins).every(([k, list]) => list.includes(r[k])),
+              );
+              return { data: rows[0] ?? null, error: null };
+            },
+            then<T1 = unknown, T2 = never>(
+              onfulfilled?: ((v: { data: unknown; error: null }) => T1 | PromiseLike<T1>) | null,
+              onrejected?: ((r: unknown) => T2 | PromiseLike<T2>) | null,
+            ) {
+              const rows = rowsSource().filter(
+                (r) =>
+                  Object.entries(eqs).every(([k, v]) => r[k] === v) &&
+                  Object.entries(ins).every(([k, list]) => list.includes(r[k])),
+              );
+              return Promise.resolve({ data: rows, error: null }).then(
+                onfulfilled,
+                onrejected,
+              );
+            },
+          };
+          return chain;
+        },
       } as unknown as AppSupabaseClient,
     });
 
-    const req = new Request("http://localhost/api/analysis", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": "multi-source-key-001",
-        "x-request-id": "req-multi-claim",
-      },
-      body: JSON.stringify({
-        projectId: VALID_UUID,
-        reanalysisMode: "supersede_pending",
-        sources: [
-          {
-            sourceTempKey: "src-1",
-            sourceType: "document",
-            sourceLabel: "Product Brief",
-            sourceText:
-              "Users authenticate with email and password and manage team workspaces.",
-          },
-          {
-            sourceTempKey: "src-2",
-            sourceType: "email",
-            sourceLabel: "Client Clarification Email",
-            sourceText:
-              "Audit trail exports must be downloadable by organization owners only.",
-          },
-        ],
-      }),
-    });
+    try {
+      const req = new Request("http://localhost/api/analysis", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "multi-source-key-001",
+          "x-request-id": "req-multi-claim",
+        },
+        body: JSON.stringify({
+          projectId: VALID_UUID,
+          reanalysisMode: "supersede_pending",
+          sources: [
+            {
+              sourceTempKey: "src-1",
+              sourceType: "document",
+              sourceLabel: "Product Brief",
+              sourceText: source1Text,
+            },
+            {
+              sourceTempKey: "src-2",
+              sourceType: "email",
+              sourceLabel: "Client Clarification Email",
+              sourceText: source2Text,
+            },
+          ],
+        }),
+      });
 
-    const res = await runAnalysis(req);
-    const body = (await res.json()) as {
-      ok: boolean;
-      data: {
-        outcome: string;
-        run: Record<string, unknown> & {
-          runId: string;
-          status: string;
-          reanalysisMode: string;
-          sources: unknown[];
+      const res = await runAnalysis(req);
+      const body = (await res.json()) as {
+        ok: boolean;
+        data: {
+          outcome: string;
+          run: Record<string, unknown> & {
+            runId: string;
+            status: string;
+            reanalysisMode: string;
+            sources: unknown[];
+          };
+          requirements: Array<{ id: string; code: string; approvalStatus: string }>;
+          modelMetadata: { model: string };
         };
+        meta: { requestId?: string; replayed?: boolean };
       };
-      meta: { requestId?: string; replayed?: boolean };
-    };
-    expect(res.status).toBe(201);
-    expect(body.ok).toBe(true);
-    expect(body.data.outcome).toBe("claimed");
-    expect(body.data.run.runId).toBe(runId);
-    expect(body.data.run.status).toBe("running");
-    expect(body.data.run.reanalysisMode).toBe("supersede_pending");
-    expect(body.data.run.sources).toHaveLength(2);
-    expect("claimToken" in body.data.run).toBe(false);
-    expect(body.meta.replayed).toBe(false);
-    expect(body.meta.requestId).toBe("req-multi-claim");
-    expect(capturedRpc).toHaveLength(1);
-    expect(capturedRpc[0]?.fn).toBe("claim_analysis_run");
+      expect(res.status).toBe(200);
+      expect(body.ok).toBe(true);
+      expect(body.data.outcome).toBe("completed");
+      expect(body.data.run.runId).toBe(runId);
+      expect(body.data.run.status).toBe("completed");
+      expect(body.data.run.reanalysisMode).toBe("supersede_pending");
+      expect(body.data.run.sources).toHaveLength(2);
+      expect(body.data.requirements).toHaveLength(1);
+      expect(body.data.requirements[0]?.code).toBe("REQ-001");
+      expect(body.data.requirements[0]?.approvalStatus).toBe("pending");
+      expect("claimToken" in body.data.run).toBe(false);
+      expect(JSON.stringify(body)).not.toContain(source2Text);
+      expect(body.meta.replayed).toBe(false);
+      expect(body.meta.requestId).toBe("req-multi-claim");
+      expect(capturedRpc.map((c) => c.fn)).toEqual([
+        "claim_analysis_run",
+        "complete_analysis_run_persistence",
+      ]);
+      expect(analyzeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      analyzeSpy.mockRestore();
+    }
   });
 
   it("propagates safe DB unavailability errors on POST /api/analysis without exposing internal SQL details", async () => {

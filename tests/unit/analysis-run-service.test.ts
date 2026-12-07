@@ -25,6 +25,7 @@ import {
   SupabaseAnalysisRunService,
   clampLeaseSeconds,
   computeAnalysisRequestHash,
+  requirementExtractionService,
   sanitizeFailureMessageForDatabase,
 } from "@/services";
 import type { Database } from "@/types";
@@ -695,7 +696,7 @@ const SRC_A_OTHER_PROJ = "33333333-3333-4333-8333-444444444444";
 const SRC_B1 = "44444444-4444-4444-8444-111111111111";
 
 function createSeedStore(): MockAnalysisStore {
-  const startMs = Date.parse("2026-12-07T16:00:00.000Z");
+  const startMs = Date.now();
   const nowIso = new Date(startMs).toISOString();
 
   return {
@@ -938,7 +939,7 @@ describe("P4.3 Analysis Run Lifecycle, Idempotency, Lease Management & Claim Fen
     expect(store.directMutations).toHaveLength(0);
   });
 
-  it("enforces Idempotency-Key replay while running (without exposing claimToken), completed replay, and payload mismatch 409", async () => {
+  it("enforces Idempotency-Key replay while running (without exposing claimToken or re-running Gemini), completed replay, and payload mismatch 409", async () => {
     const supabase = createFakeAnalysisSupabase(USER_A, store);
     mockRequireAuthenticatedUser.mockResolvedValue({
       ok: true,
@@ -946,43 +947,44 @@ describe("P4.3 Analysis Run Lifecycle, Idempotency, Lease Management & Claim Fen
       supabase,
     });
 
-    const firstRes = await postAnalysisRoute(
-      new Request("http://localhost/api/analysis", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": "idem-lifecycle-001",
-          "x-request-id": "req-first",
-        },
-        body: JSON.stringify({
-          projectId: PROJ_A1,
-          sourceType: "document",
-          sourceLabel: "Intake Scope",
-          sourceText:
-            "Customers authenticate with magic links and manage API tokens.",
-        }),
-      }),
-    );
+    let resolveAi!: (val: Awaited<ReturnType<typeof requirementExtractionService.analyze>>) => void;
+    const aiDeferred = new Promise<
+      Awaited<ReturnType<typeof requirementExtractionService.analyze>>
+    >((resolve) => {
+      resolveAi = resolve;
+    });
 
-    expect(firstRes.status).toBe(201);
-    const firstBody = (await firstRes.json()) as {
-      ok: boolean;
-      data: {
-        outcome: string;
-        run: Record<string, unknown> & { runId: string; status: string };
-      };
-      meta: { requestId?: string; replayed?: boolean };
-    };
-    expect(firstBody.ok).toBe(true);
-    expect(firstBody.data.outcome).toBe("claimed");
-    expect(firstBody.data.run.status).toBe("running");
-    expect("claimToken" in firstBody.data.run).toBe(false);
-    expect(firstBody.meta.replayed).toBe(false);
-    expect(firstBody.meta.requestId).toBe("req-first");
+    const analyzeSpy = vi
+      .spyOn(requirementExtractionService, "analyze")
+      .mockImplementationOnce(() => aiDeferred);
 
-    // Same key + same payload while running valid lease -> 200 already_running without starting new attempt
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
+      const firstRequestPromise = postAnalysisRoute(
+        new Request("http://localhost/api/analysis", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "idem-lifecycle-001",
+            "x-request-id": "req-first",
+          },
+          body: JSON.stringify({
+            projectId: PROJ_A1,
+            sourceType: "document",
+            sourceLabel: "Intake Scope",
+            sourceText:
+              "Customers authenticate with magic links and manage API tokens.",
+          }),
+        }),
+      );
+
+      // Yield microtasks until claim_analysis_run + snapshot load + AI call start
+      await vi.waitFor(() => {
+        expect(store.analysisRuns).toHaveLength(1);
+        expect(analyzeSpy).toHaveBeenCalledTimes(1);
+      });
+
+      // Same key + same payload while running valid lease -> 200 already_running without starting new attempt or Gemini
       const runningReplayRes = await postAnalysisRoute(
         new Request("http://localhost/api/analysis", {
           method: "POST",
@@ -1008,13 +1010,14 @@ describe("P4.3 Analysis Run Lifecycle, Idempotency, Lease Management & Claim Fen
         meta: { requestId?: string; replayed?: boolean };
       };
       expect(runningReplayBody.data.outcome).toBe("already_running");
-      expect(runningReplayBody.data.run.runId).toBe(firstBody.data.run.runId);
+      expect(runningReplayBody.data.run.runId).toBe(store.analysisRuns[0]!.id);
       expect(runningReplayBody.data.run.attemptNumber).toBe(1);
       expect("claimToken" in runningReplayBody.data.run).toBe(false);
       expect(runningReplayBody.meta.replayed).toBe(true);
       expect(store.analysisRuns).toHaveLength(1);
+      expect(analyzeSpy).toHaveBeenCalledTimes(1);
 
-      // Same key + DIFFERENT payload -> 409 CONFLICT
+      // Same key + DIFFERENT payload -> 409 CONFLICT without calling Gemini
       const conflictRes = await postAnalysisRoute(
         new Request("http://localhost/api/analysis", {
           method: "POST",
@@ -1032,22 +1035,55 @@ describe("P4.3 Analysis Run Lifecycle, Idempotency, Lease Management & Claim Fen
         }),
       );
       expect(conflictRes.status).toBe(409);
+      expect(analyzeSpy).toHaveBeenCalledTimes(1);
 
-      // Complete active run using held claimToken, then verify completed replay
-      const seededRun = store.analysisRuns[0]!;
-      await service.completeRun(
-        { userId: USER_A, supabase },
-        {
-          runId: seededRun.id,
-          claimToken: seededRun.claim_token!,
-          attemptNumber: seededRun.attempt_number,
+      // Complete the running AI execution cleanly
+      resolveAi({
+        projectId: PROJ_A1,
+        analysisSummary: "Completed lifecycle persistence summary.",
+        structuredOutput: {
           analysisSummary: "Completed lifecycle persistence summary.",
-          requirements: [],
+          confirmedRequirements: [],
+          unclearRequirements: [],
           missingDecisions: [],
           clarificationQuestions: [],
+          modelMetadata: {
+            model: "gemini-2.5-flash",
+            promptVersion:
+              "extract-requirements-v5+classify-requirements-v8+analyze-missing-info-v7",
+          },
         },
-      );
+        requirements: [],
+        missingDecisions: [],
+        clarificationQuestions: [],
+        modelMetadata: {
+          model: "gemini-2.5-flash",
+          promptVersions: {
+            extraction: "extract-requirements-v5",
+            classification: "classify-requirements-v8",
+            missingInfo: "analyze-missing-info-v7",
+          },
+        },
+      });
 
+      const firstRes = await firstRequestPromise;
+      expect(firstRes.status).toBe(200);
+      const firstBody = (await firstRes.json()) as {
+        ok: boolean;
+        data: {
+          outcome: string;
+          run: Record<string, unknown> & { runId: string; status: string };
+        };
+        meta: { requestId?: string; replayed?: boolean };
+      };
+      expect(firstBody.ok).toBe(true);
+      expect(firstBody.data.outcome).toBe("completed");
+      expect(firstBody.data.run.status).toBe("completed");
+      expect("claimToken" in firstBody.data.run).toBe(false);
+      expect(firstBody.meta.replayed).toBe(false);
+      expect(firstBody.meta.requestId).toBe("req-first");
+
+      // Completed replay -> 200 completed with replayed: true without calling Gemini again
       const completedReplayRes = await postAnalysisRoute(
         new Request("http://localhost/api/analysis", {
           method: "POST",
@@ -1087,7 +1123,9 @@ describe("P4.3 Analysis Run Lifecycle, Idempotency, Lease Management & Claim Fen
       expect(completedBody.data.run.resultSummary.replayed).toBe(true);
       expect(completedBody.meta.replayed).toBe(true);
       expect(completedBody.meta.requestId).toBe("req-completed-replay");
+      expect(analyzeSpy).toHaveBeenCalledTimes(1);
     } finally {
+      analyzeSpy.mockRestore();
       consoleSpy.mockRestore();
     }
   });

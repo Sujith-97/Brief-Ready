@@ -2,6 +2,8 @@ export * from "./types";
 export * from "./supabase-service";
 export * from "./project.service";
 export * from "./analysis-run.service";
+export * from "./analysis-persistence";
+export * from "./analysis-orchestration.service";
 export * from "./requirement.service";
 export * from "./clarification.service";
 export * from "./brief.service";

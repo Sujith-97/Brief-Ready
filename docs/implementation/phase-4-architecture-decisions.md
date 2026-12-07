@@ -499,12 +499,12 @@ flowchart TD
 
 ## 7. Decisions Requiring Explicit User Approval Before Implementation
 
-### Gate 1 — Must Approve Before Starting `P4.1` / `P4.2` / `P4.3`
-1. **Approve `D06`:** Inject authenticated per-request `supabase: SupabaseClient<Database>` inside `ServiceContext` (from `requireAuthenticatedUser()`), keeping `createSupabaseAdminClient()` strictly forbidden in routes/services.
-2. **Approve `D09`:** Confirm **archive-only** project lifecycle (`GET`/`PATCH` only, `status = "archived"`), with no `DELETE /api/projects/[projectId]` endpoint or `DELETE` privilege added.
-3. **Approve `D01`:** Confirm `POST /api/analysis` returns full hydrated run entities (`requirements`, `missingInformation`, `clarificationQuestions`) on completed idempotent replay (`meta.replayed = true`), matching fresh `200` responses.
-4. **Approve `D15` + Deployment Check:** Confirm Bounded Synchronous MVP architecture (Stage A concurrency `2–3`, stage-boundary `renew_analysis_run_lease`, shorter initial claim lease ~`120–150s`, wall-clock budget checks, and optional sync source cap pending verification of your target hosting/Vercel `maxDuration` and Gemini quota settings).
-5. **Confirm `D17`:** Confirm policy to intentionally retain the `29` Phase 3.3.3 synthetic records untouched and isolate all Phase 4 tests via unique identifiers/accounts.
+### Gate 1 — Implemented & Verified (`P4.1`–`P4.5`, Including Combined `P4.4 + P4.5`)
+1. **Approve `D06` (`Implemented P4.1`):** Inject authenticated per-request `supabase: SupabaseClient<Database>` inside `ServiceContext` (from `requireAuthenticatedUser()`), keeping `createSupabaseAdminClient()` strictly forbidden in routes/services.
+2. **Approve `D09` (`Implemented P4.2`):** Confirm **archive-only** project lifecycle (`GET`/`PATCH` only, `status = "archived"`), with no `DELETE /api/projects/[projectId]` endpoint or `DELETE` privilege added.
+3. **Approve `D01` (`Implemented P4.5`):** Confirm `POST /api/analysis` returns full hydrated run entities (`requirements`, `missingInformation`, `clarificationQuestions`, `persisted`, `modelMetadata`) on completed idempotent replay (`meta.replayed = true`), matching fresh synchronous `200` responses without re-running Gemini.
+4. **Approve `D15` + Deployment Check (`Implemented Combined P4.4 + P4.5`):** Combined `P4.4` and `P4.5` executed synchronously under `export const maxDuration = 300`, `270s` hard execution wall-clock abort, serialized non-overlapping `renew_analysis_run_lease` heartbeats, bounded transient `503`/`504` extraction resilience, and atomic `complete_analysis_run_persistence()` transaction without introducing migration `000010`.
+5. **Confirm `D17` (`Active`):** Confirm policy to intentionally retain the `29` Phase 3.3.3 synthetic records untouched and isolate all Phase 4 tests via unique identifiers/accounts.
 
 ### Gate 2 — Confirm Before Executing Milestones `P4.6`–`P4.10` (Can Review Now or Incrementally)
 6. **Approve `D02`, `D10`, `D11` (`P4.6`):** Action-discriminated `PATCH /api/requirements` + `POST /api/requirements`, server-owned `REQ-###` (dropping required client `code`), deterministic importance recompute on detail edits, and explicit `clearNotes`.

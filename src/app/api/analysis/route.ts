@@ -7,7 +7,12 @@ import {
 import { apiSuccess } from "@/lib/api/response";
 import { requireAuthenticatedUser } from "@/lib/auth/session";
 import { runAnalysisPayloadSchema } from "@/lib/validation";
-import { analysisRunService, createServiceContext } from "@/services";
+import {
+  analysisOrchestrationService,
+  createServiceContext,
+} from "@/services";
+
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
   const requestId = resolveRequestId(request);
@@ -29,20 +34,23 @@ export async function POST(request: Request) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const claimResult = await analysisRunService.claimRun(
-      createServiceContext(auth, requestId),
+    const executionResult =
+      await analysisOrchestrationService.executeAnalysis(
+        createServiceContext(auth, requestId),
+        {
+          idempotencyKey: idempotencyResult.idempotencyKey,
+          payload: bodyResult.data,
+        },
+      );
+
+    return apiSuccess(
+      executionResult.data,
+      executionResult.status,
+      requestId,
       {
-        idempotencyKey: idempotencyResult.idempotencyKey,
-        payload: bodyResult.data,
+        replayed: executionResult.replayed,
       },
     );
-
-    const responseData = analysisRunService.toPublicRunResponse(claimResult);
-    const status = claimResult.replayed ? 200 : 201;
-
-    return apiSuccess(responseData, status, requestId, {
-      replayed: claimResult.replayed,
-    });
   } catch (error) {
     return handleRouteError(error, requestId);
   }

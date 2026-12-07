@@ -9,6 +9,7 @@ import {
   ValidationAppError,
   sanitizeErrorMessage,
 } from "@/lib/api/errors";
+import { DomainInvariantError } from "./types";
 import { getServerEnv } from "@/lib/env.server";
 import {
   ANALYSIS_RUN_STATUSES,
@@ -17,11 +18,17 @@ import {
   type AnalysisRunLifecycleResponseData,
   type AnalysisRunResultSummary,
   type AnalysisRunSource,
+  type AnalysisRunSourceSnapshot,
+  type CompletedAnalysisRunResponseData,
   type Database,
   type Json,
   type PublicAnalysisRunState,
   type ReanalysisMode,
 } from "@/types";
+import {
+  hydrateCompletedAnalysisEntities,
+  normalizePromptVersionRecord,
+} from "./analysis-persistence";
 import {
   CLASSIFICATION_PROMPT_VERSION,
   EXTRACTION_PROMPT_VERSION,
@@ -521,7 +528,7 @@ export class SupabaseAnalysisRunService
       supabase
         .from("analysis_runs")
         .select(
-          "id, project_id, owner_id, request_hash, reanalysis_mode, status, attempt_number, lease_expires_at, project_summary_used, analysis_summary, result_summary",
+          "id, project_id, owner_id, request_hash, reanalysis_mode, status, attempt_number, lease_expires_at, project_summary_used, prompt_versions, model_name, analysis_summary, result_summary, completed_at",
         )
         .eq("id", runId)
         .eq("project_id", projectId)
@@ -582,6 +589,10 @@ export class SupabaseAnalysisRunService
         ? analysisRunResultSummaryRpcSchema.safeParse(runRow.result_summary)
         : null;
 
+      const promptVersions = normalizePromptVersionRecord(
+        runRow.prompt_versions,
+      );
+
       return {
         outcome: "completed",
         replayed: true,
@@ -600,6 +611,9 @@ export class SupabaseAnalysisRunService
             parsedSummary && parsedSummary.success
               ? { ...parsedSummary.data, replayed: true }
               : null,
+          completedAt: runRow.completed_at,
+          modelName: runRow.model_name,
+          promptVersions,
         },
       };
     }
@@ -966,6 +980,418 @@ export class SupabaseAnalysisRunService
     };
   }
 
+  async loadClaimedRunSourceSnapshots(
+    ctx: ServiceContext,
+    handle: Pick<ClaimedAnalysisRunHandle, "runId" | "projectId" | "sources">,
+  ): Promise<AnalysisRunSourceSnapshot[]> {
+    const runId = uuidSchema.parse(handle.runId);
+    const projectId = uuidSchema.parse(handle.projectId);
+    const { userId, supabase, requestId } = this.getAuthenticatedContext(ctx);
+
+    const { data, error } = await supabase
+      .from("analysis_run_sources")
+      .select(
+        "id, analysis_run_id, project_source_id, project_id, owner_id, source_temp_key, source_label, source_type, source_text, character_count, order_index, created_at",
+      )
+      .eq("analysis_run_id", runId)
+      .eq("project_id", projectId)
+      .eq("owner_id", userId)
+      .order("order_index", { ascending: true });
+
+    const rows = this.unwrapListResult(
+      { data: (data as AnalysisRunSourceRow[] | null) ?? null, error },
+      "load claimed analysis run source snapshots",
+      requestId,
+    );
+
+    if (rows.length === 0 || rows.length !== handle.sources.length) {
+      throw new DomainInvariantError(
+        `Claimed analysis run ${runId} source snapshot count (${rows.length}) does not match expected sources (${handle.sources.length}).`,
+      );
+    }
+
+    const expectedSources = [...handle.sources].sort(
+      (a, b) => a.orderIndex - b.orderIndex,
+    );
+    const seenTempKeys = new Set<string>();
+    const snapshots: AnalysisRunSourceSnapshot[] = [];
+
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index]!;
+      const expected = expectedSources[index]!;
+
+      this.assertOwnership(row.owner_id, ctx);
+
+      if (
+        row.id !== expected.id ||
+        row.analysis_run_id !== runId ||
+        row.project_id !== projectId ||
+        row.project_source_id !== expected.projectSourceId ||
+        row.source_temp_key !== expected.sourceTempKey ||
+        row.source_type !== expected.sourceType ||
+        row.source_label !== expected.sourceLabel ||
+        row.order_index !== expected.orderIndex ||
+        row.character_count !== expected.characterCount
+      ) {
+        throw new DomainInvariantError(
+          `Claimed analysis run ${runId} source snapshot at index ${index} failed provenance verification.`,
+        );
+      }
+
+      if (seenTempKeys.has(row.source_temp_key)) {
+        throw new DomainInvariantError(
+          `Duplicate sourceTempKey "${row.source_temp_key}" in claimed source snapshot for run ${runId}.`,
+        );
+      }
+      seenTempKeys.add(row.source_temp_key);
+
+      const normalizedText = normalizeSourceText(row.source_text);
+      if (
+        row.source_text.length !== row.character_count ||
+        normalizedText.length < MIN_SOURCE_TEXT_LENGTH ||
+        normalizedText.length > MAX_SOURCE_TEXT_LENGTH
+      ) {
+        throw new DomainInvariantError(
+          `Claimed source snapshot "${row.source_temp_key}" text failed integrity and length checks.`,
+        );
+      }
+
+      snapshots.push({
+        id: row.id,
+        analysisRunId: row.analysis_run_id,
+        projectSourceId: row.project_source_id,
+        projectId: row.project_id,
+        ownerId: row.owner_id,
+        sourceTempKey: row.source_temp_key,
+        sourceLabel: row.source_label,
+        sourceType: row.source_type,
+        sourceText: row.source_text,
+        characterCount: row.character_count,
+        orderIndex: row.order_index,
+        createdAt: row.created_at,
+      });
+    }
+
+    return snapshots;
+  }
+
+  async hydrateCompletedRunResult(
+    ctx: ServiceContext,
+    run: Pick<
+      PublicAnalysisRunState,
+      | "runId"
+      | "projectId"
+      | "reanalysisMode"
+      | "attemptNumber"
+      | "projectName"
+      | "projectSummary"
+      | "sources"
+    > & {
+      analysisSummary?: string | null;
+      resultSummary?: AnalysisRunResultSummary | null;
+      completedAt?: string | null;
+      modelName?: string;
+      promptVersions?: Record<string, string>;
+      supersededRequirementIds?: string[];
+    },
+    options?: { replayed?: boolean },
+  ): Promise<CompletedAnalysisRunResponseData> {
+    const runId = uuidSchema.parse(run.runId);
+    const projectId = uuidSchema.parse(run.projectId);
+    const replayed = Boolean(options?.replayed);
+    const { userId, supabase, requestId } = this.getAuthenticatedContext(ctx);
+
+    const [
+      runResult,
+      requirementResult,
+      supersededResult,
+      missingInfoResult,
+      questionResult,
+    ] = await Promise.all([
+      supabase
+        .from("analysis_runs")
+        .select(
+          "id, project_id, owner_id, reanalysis_mode, status, attempt_number, project_summary_used, prompt_versions, model_name, analysis_summary, result_summary, completed_at",
+        )
+        .eq("id", runId)
+        .eq("project_id", projectId)
+        .eq("owner_id", userId)
+        .maybeSingle(),
+      supabase
+        .from("requirements")
+        .select(
+          "id, project_id, owner_id, code, title, description, category, classification, approval_status, scope_impact, time_cost_impact, dependency_impact, urgency, weighted_importance_score, priority_band, importance_rationale, factor_rationales, reviewer_notes, approved_by, approved_at, analysis_run_id, ambiguity_notes, superseded_by_run_id, superseded_at, conflicts_with_requirement_id, conflict_kind, conflict_note, created_at, updated_at",
+        )
+        .eq("analysis_run_id", runId)
+        .eq("project_id", projectId)
+        .eq("owner_id", userId)
+        .order("code", { ascending: true })
+        .order("created_at", { ascending: true }),
+      run.supersededRequirementIds
+        ? Promise.resolve({
+            data: run.supersededRequirementIds.map((id) => ({ id })),
+            error: null,
+          })
+        : supabase
+            .from("requirements")
+            .select("id")
+            .eq("superseded_by_run_id", runId)
+            .eq("project_id", projectId)
+            .eq("owner_id", userId)
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true }),
+      supabase
+        .from("missing_information")
+        .select(
+          "id, project_id, owner_id, title, description, impact_summary, severity, status, related_requirement_ids, analysis_run_id, suggested_question, resolution_note, resolved_at, created_at, updated_at",
+        )
+        .eq("analysis_run_id", runId)
+        .eq("project_id", projectId)
+        .eq("owner_id", userId)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true }),
+      supabase
+        .from("clarification_questions")
+        .select(
+          "id, project_id, owner_id, missing_info_id, requirement_id, associated_requirement_ids, analysis_run_id, question, context, recipient_role, status, created_at, updated_at",
+        )
+        .eq("analysis_run_id", runId)
+        .eq("project_id", projectId)
+        .eq("owner_id", userId)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true }),
+    ]);
+
+    type RunSummaryRow = Pick<
+      Database["public"]["Tables"]["analysis_runs"]["Row"],
+      | "id"
+      | "project_id"
+      | "owner_id"
+      | "reanalysis_mode"
+      | "status"
+      | "attempt_number"
+      | "project_summary_used"
+      | "prompt_versions"
+      | "model_name"
+      | "analysis_summary"
+      | "result_summary"
+      | "completed_at"
+    >;
+    type RequirementRow = Database["public"]["Tables"]["requirements"]["Row"];
+    type MissingInfoRow =
+      Database["public"]["Tables"]["missing_information"]["Row"];
+    type QuestionRow =
+      Database["public"]["Tables"]["clarification_questions"]["Row"];
+    type EvidenceRow =
+      Database["public"]["Tables"]["requirement_evidence"]["Row"];
+    type ResponseRow =
+      Database["public"]["Tables"]["clarification_responses"]["Row"];
+
+    const runRow = this.unwrapNullableResult(
+      {
+        data: (runResult.data as RunSummaryRow | null) ?? null,
+        error: runResult.error,
+      },
+      "hydrate completed analysis run",
+      requestId,
+    );
+    if (runRow) {
+      this.assertOwnership(runRow.owner_id, ctx);
+    }
+
+    const requirementRows = this.unwrapListResult(
+      {
+        data: (requirementResult.data as RequirementRow[] | null) ?? null,
+        error: requirementResult.error,
+      },
+      "hydrate persisted requirements",
+      requestId,
+    );
+    for (const row of requirementRows) {
+      this.assertOwnership(row.owner_id, ctx);
+    }
+
+    const supersededRows = this.unwrapListResult(
+      {
+        data: (supersededResult.data as Array<{ id: string }> | null) ?? null,
+        error: supersededResult.error,
+      },
+      "hydrate superseded requirement IDs",
+      requestId,
+    );
+
+    const missingInfoRows = this.unwrapListResult(
+      {
+        data: (missingInfoResult.data as MissingInfoRow[] | null) ?? null,
+        error: missingInfoResult.error,
+      },
+      "hydrate persisted missing information",
+      requestId,
+    );
+    for (const row of missingInfoRows) {
+      this.assertOwnership(row.owner_id, ctx);
+    }
+
+    const questionRows = this.unwrapListResult(
+      {
+        data: (questionResult.data as QuestionRow[] | null) ?? null,
+        error: questionResult.error,
+      },
+      "hydrate persisted clarification questions",
+      requestId,
+    );
+    for (const row of questionRows) {
+      this.assertOwnership(row.owner_id, ctx);
+    }
+
+    const requirementIds = requirementRows.map((row) => row.id);
+    const questionIds = questionRows.map((row) => row.id);
+
+    const [evidenceResult, responseResult] = await Promise.all([
+      requirementIds.length > 0
+        ? supabase
+            .from("requirement_evidence")
+            .select(
+              "id, requirement_id, project_id, owner_id, source_type, source_label, excerpt, location_hint, confidence_note, analysis_run_id, analysis_run_source_id, source_temp_key, project_source_id, clarification_response_id, start_offset, end_offset, created_at",
+            )
+            .in("requirement_id", requirementIds)
+            .eq("project_id", projectId)
+            .eq("owner_id", userId)
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
+        : Promise.resolve({ data: [] as EvidenceRow[], error: null }),
+      questionIds.length > 0
+        ? supabase
+            .from("clarification_responses")
+            .select(
+              "id, question_id, project_id, owner_id, responder_name, response_text, submitted_at, review_status, reviewed_by, reviewed_at, review_notes, evidence_target_requirement_ids",
+            )
+            .in("question_id", questionIds)
+            .eq("project_id", projectId)
+            .eq("owner_id", userId)
+            .order("submitted_at", { ascending: true })
+        : Promise.resolve({ data: [] as ResponseRow[], error: null }),
+    ]);
+
+    const evidenceRows = this.unwrapListResult(
+      {
+        data: (evidenceResult.data as EvidenceRow[] | null) ?? null,
+        error: evidenceResult.error,
+      },
+      "hydrate requirement evidence",
+      requestId,
+    );
+    for (const row of evidenceRows) {
+      this.assertOwnership(row.owner_id, ctx);
+    }
+
+    const responseRows = this.unwrapListResult(
+      {
+        data: (responseResult.data as ResponseRow[] | null) ?? null,
+        error: responseResult.error,
+      },
+      "hydrate clarification responses",
+      requestId,
+    );
+    for (const row of responseRows) {
+      this.assertOwnership(row.owner_id, ctx);
+    }
+
+    const entities = hydrateCompletedAnalysisEntities({
+      requirementRows,
+      evidenceRows,
+      missingInfoRows,
+      questionRows,
+      responseRows,
+    });
+
+    const supersededRequirementIds = supersededRows.map((row) => row.id);
+    const parsedSummaryFromDb = runRow?.result_summary
+      ? analysisRunResultSummaryRpcSchema.safeParse(runRow.result_summary)
+      : null;
+
+    const baseSummary: AnalysisRunResultSummary =
+      parsedSummaryFromDb && parsedSummaryFromDb.success
+        ? { ...parsedSummaryFromDb.data, replayed }
+        : run.resultSummary
+          ? { ...run.resultSummary, replayed }
+          : {
+              runId,
+              projectId,
+              reanalysisMode: runRow?.reanalysis_mode ?? run.reanalysisMode,
+              status: "completed",
+              replayed,
+              confirmedCount: entities.requirements.filter(
+                (r) => r.classification === "confirmed",
+              ).length,
+              unclearCount: entities.requirements.filter(
+                (r) => r.classification === "unclear",
+              ).length,
+              missingInfoCount: entities.missingInformation.length,
+              clarificationQuestionCount:
+                entities.clarificationQuestions.length,
+              supersededCount: supersededRequirementIds.length,
+              duplicateCandidateCount: entities.requirements.filter(
+                (r) => Boolean(r.conflictsWithRequirementId),
+              ).length,
+            };
+
+    const resolvedAnalysisSummary =
+      runRow?.analysis_summary?.trim() || run.analysisSummary?.trim() || "";
+    const resolvedCompletedAt =
+      runRow?.completed_at ?? run.completedAt ?? null;
+    const resolvedModelName =
+      runRow?.model_name?.trim() ||
+      run.modelName?.trim() ||
+      getServerEnv().geminiModel;
+    const resolvedPromptVersions = normalizePromptVersionRecord(
+      runRow?.prompt_versions ?? run.promptVersions ?? {},
+    );
+    const finalPromptVersions =
+      Object.keys(resolvedPromptVersions).length > 0
+        ? resolvedPromptVersions
+        : { ...DEFAULT_ANALYSIS_PROMPT_VERSIONS };
+
+    const publicRun: PublicAnalysisRunState = {
+      runId,
+      projectId,
+      status: "completed",
+      reanalysisMode: runRow?.reanalysis_mode ?? run.reanalysisMode,
+      attemptNumber: runRow?.attempt_number ?? run.attemptNumber,
+      leaseExpiresAt: null,
+      projectName: run.projectName,
+      projectSummary: runRow?.project_summary_used ?? run.projectSummary,
+      sources: run.sources,
+      analysisSummary: resolvedAnalysisSummary,
+      resultSummary: baseSummary,
+      completedAt: resolvedCompletedAt,
+      modelName: resolvedModelName,
+      promptVersions: finalPromptVersions,
+    };
+
+    return {
+      outcome: "completed",
+      run: publicRun,
+      analysisSummary: resolvedAnalysisSummary,
+      resultSummary: baseSummary,
+      persisted: {
+        requirementIds,
+        missingInfoIds: entities.missingInformation.map((m) => m.id),
+        clarificationQuestionIds: entities.clarificationQuestions.map(
+          (q) => q.id,
+        ),
+        supersededRequirementIds,
+      },
+      requirements: entities.requirements,
+      missingInformation: entities.missingInformation,
+      clarificationQuestions: entities.clarificationQuestions,
+      modelMetadata: {
+        model: resolvedModelName,
+        promptVersions: finalPromptVersions,
+      },
+    };
+  }
+
   toPublicRunResponse(
     result: ClaimAnalysisRunResult,
   ): AnalysisRunLifecycleResponseData {
@@ -987,8 +1413,15 @@ export class SupabaseAnalysisRunService
       };
     }
 
+    if (result.outcome === "already_running") {
+      return {
+        outcome: "already_running",
+        run: result.run,
+      };
+    }
+
     return {
-      outcome: result.outcome,
+      outcome: "completed",
       run: result.run,
     };
   }

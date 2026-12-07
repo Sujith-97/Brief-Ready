@@ -29,11 +29,11 @@ BriefReady has completed its AI requirement-intelligence pipeline, shared TypeSc
 |---|---|---|
 | **Auth & SSR Session** | `src/middleware.ts`, `src/lib/supabase/middleware.ts`, `src/lib/supabase/server.ts` (`createSupabaseServerClient`), and `src/lib/auth/session.ts` (`requireAuthenticatedUser`, `assertResourceOwnership`) exist | Wire per-request authenticated SSR client cleanly into service layer; ensure `createSupabaseAdminClient` remains unused for `public.*` operations |
 | **API Error & Request Handling** | `src/lib/api/handler.ts`, `src/lib/api/errors.ts`, `src/lib/api/response.ts` handle Zod, Gemini, domain, and `NotImplementedServiceError` (`501`) | Add PostgREST / PostgreSQL SQLSTATE & RPC tag (`[NOT_FOUND]`, `[CONFLICT]`, `[VALIDATION_ERROR]`, `[UNPROCESSABLE_ENTITY]`, `[UNAUTHORIZED]`) -> HTTP mapper |
-| **Service Layer (`src/services/*`)** | 6 domain services (`project`, `requirement`, `clarification`, `brief`, `checklist`, `readiness`) + 3 AI stage services (`ai/extraction`, `ai/classification`, `ai/missing-info`) are starter stubs throwing `501` | Replace stubs with real RLS-scoped Supabase queries, RPC invocations, hydration joins, and AI pipeline orchestration |
-| **API Routes (`src/app/api/*`)** | All 8 route files validate headers/queries/bodies and delegate to services | Update incomplete route inputs/queries, add missing mutation endpoints (e.g., manual requirement create/edit/evidence), and wire `replayed` metadata |
-| **AI Pipeline** | `analyzeRequirements()` in `src/lib/ai/analyze-requirements.ts` runs multi-source Gemini extraction, scoring, and provenance validation | Bridge into `claim_analysis_run` -> Stage A/B/C execution with lease renewal -> `complete_analysis_run_persistence` (joining `factorRationales` & `ambiguityNotes`) or `fail_analysis_run` |
-| **Database (`ubgompdlvsubvhatafao`)** | Migrations `000001`–`000008` applied (`13` tables, `20` functions, `25` RLS policies, `13` triggers); zero pending migrations | Keep database contracts intact; review open items in [Unresolved Decisions](#9-unresolved-decisions); retain the 29 isolated Phase 3.3.3 rows and isolate new tests by unique identifiers |
-| **Workspace UI** | Shells exist; `ProjectWorkspaceShell.handleRunAnalysis()` mis-routes `HTTP 200` as an error | Repair `handleRunAnalysis()` happy path (`response.ok && payload.ok`) and connect workspace screens to persisted responses |
+| **Service Layer (`src/services/*`)** | **`P4.1`–`P4.5` Implemented:** `SupabaseProjectService`, `SupabaseAnalysisRunService`, `SupabaseAnalysisOrchestrationService`, `analysis-persistence.ts`, `GeminiExtractionService`, `GeminiClassificationService`, `GeminiMissingInfoService`; remaining domain CRUD/review services (`requirement`, `clarification`, `brief`, `checklist`, `readiness`) scheduled for `P4.6`–`P4.10` | Replace remaining domain stubs (`P4.6`–`P4.10`) with RLS-scoped queries and transactional RPCs |
+| **API Routes (`src/app/api/*`)** | **`/api/projects*` (`P4.2`) & `/api/analysis` (`P4.3`–`P4.5`) Implemented:** Authenticated SSR Supabase + AI orchestration + atomic persistence live on `/api/analysis`; `requirements`, `clarifications`, `brief`, `tasks`, `readiness` scheduled for `P4.6`–`P4.10` | Wire remaining routes (`P4.6`–`P4.10`) and replace remaining `501` integration assertions |
+| **AI Pipeline** | **Integrated (`P4.4 + P4.5` Combined):** `SupabaseAnalysisOrchestrationService` reads claimed `analysis_run_sources.source_text`, runs `analyzeRequirements()` under serialized `renew_analysis_run_lease` heartbeats + `270s` hard timeout, and completes atomically via `complete_analysis_run_persistence` (with `D01` completed replay hydration) | Preserved cleanly; future multi-source Stage A bounding configurable if host limits narrow |
+| **Database (`ubgompdlvsubvhatafao`)** | Migrations `000001`–`000009` applied (`13` tables, transactional + source-write RPCs, privilege hardening); zero pending migrations | Keep database contracts intact (do not add `000010`); retain the `29` isolated Phase 3.3.3 rows and isolate new tests by unique identifiers |
+| **Workspace UI** | `ProjectWorkspaceShell.handleRunAnalysis()` fixed (`P4.5`) to handle `HTTP 200` `{ ok: true, data }` (`completed` / `already_running`), surface counts cleanly, and refresh `/api/projects/[projectId]` | Connect remaining domain tabs/actions alongside `P4.6`–`P4.10` routes |
 
 ### Complete Accounted-For API Routes & Services Inventory
 
@@ -349,7 +349,11 @@ flowchart LR
 
 ---
 
-### Milestone P4.4: AI Orchestration Integration
+### Milestones P4.4 & P4.5 (Implemented Combined): AI Orchestration Integration & Atomic Persistence
+
+> **Authorized Combined Milestone Note:** Because deployed PostgreSQL RPC `complete_analysis_run_persistence()` executes run completion (`status = 'completed'`), requirement/evidence/missing-info/clarification persistence, optional `supersede_pending_requirements`, and project status transition in one indivisible transaction, `P4.4` and `P4.5` were authorized and implemented together as one cohesive milestone (`src/services/analysis-orchestration.service.ts`, `src/services/analysis-persistence.ts`, `src/services/analysis-run.service.ts`, `src/services/ai/*`, `src/app/api/analysis/route.ts`, `src/components/projects/project-workspace-shell.tsx`).
+
+### Milestone P4.4: AI Orchestration Integration (Completed with P4.5)
 
 - **Estimated Complexity:** Very High
 
@@ -426,7 +430,7 @@ flowchart LR
      - Join each `result.requirements` entry with its matching item in `result.structuredOutput.confirmedRequirements` or `result.structuredOutput.unclearRequirements` by `tempKey` so `factorRationales` and `ambiguityNotes` are populated completely.
      - Serialize `weightedScore: req.importance.weightedScore` and `importanceRationale: req.importance.rationale` matching SQL RPC expectations.
      - Attach resolved `analysisRunId`, `analysisRunSourceId`, `projectSourceId`, `sourceTempKey`, `sourceType`, `sourceLabel`, `excerpt`, `locationHint`, `confidenceNote`, and offsets per `evidence[]` item.
-     - Ensure `p_missing_decisions` carries `relatedRequirementTempKeys`, `questionText`, `whyNeeded`, `impactScore`, and `p_clarification_questions` binds `targetMissingDecisionTempKey` / `targetRequirementTempKey`.
+     - Ensure `p_missing_decisions` carries `tempKey`, `title`, `description`, `impactSummary`, `severity`, `relatedRequirementTempKeys`, and `suggestedQuestion` (matching `000006` `complete_analysis_run_persistence` JSONB extraction keys), and `p_clarification_questions` carries `tempKey`, `question`, `context`, `recipientRole`, `targetMissingDecisionTempKey`, and `targetRequirementTempKey`.
    - Re-analysis in `'supersede_pending'` mode triggers internal `supersede_pending_requirements(project_id, p_run_id)` inside the same transaction, leaving `'approved'` and `'rejected'` requirements untouched.
    - Hydrate persisted entities (`requirements` + `requirement_evidence` + linked `clarification_questions`, `missing_information`, `clarification_questions`, `analysis_runs`) for API return and replay consistency.
 

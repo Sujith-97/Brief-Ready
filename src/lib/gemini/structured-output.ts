@@ -61,6 +61,7 @@ export interface GenerateStructuredOutputOptions<
   timeoutMs?: number;
   maxOutputTokens?: number;
   clientHandle?: GeminiClientHandle;
+  abortSignal?: AbortSignal;
 }
 
 function validateInvocationOptions<TSchema extends z.ZodTypeAny>(
@@ -94,6 +95,21 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
+function resolveAbortReasonError(signal: AbortSignal): Error {
+  const reason = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+
+  const err = new Error(
+    typeof reason === "string" && reason.trim()
+      ? reason
+      : "Gemini structured output request aborted.",
+  );
+  err.name = "AbortError";
+  return err;
+}
+
 /**
  * Executes a server-only Gemini request configured for JSON Schema structured output,
  * enforces timeout cancellation, parses JSON strictly without repair, and validates
@@ -103,19 +119,44 @@ export async function generateStructuredOutput<TSchema extends z.ZodTypeAny>(
   options: GenerateStructuredOutputOptions<TSchema>,
 ): Promise<z.output<TSchema>> {
   const { timeoutMs, temperature } = validateInvocationOptions(options);
+  const externalSignal = options.abortSignal;
+  if (externalSignal?.aborted) {
+    throw resolveAbortReasonError(externalSignal);
+  }
+
   const handle = options.clientHandle ?? requireGeminiClient();
   const model = options.model ?? handle.model;
 
   const controller = new AbortController();
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  let removeExternalAbortListener: (() => void) | undefined;
 
   const timeoutPromise = new Promise<never>((_resolve, reject) => {
     timeoutId = setTimeout(() => {
+      timedOut = true;
       const timeoutError = new GeminiTimeoutError(timeoutMs);
       controller.abort(timeoutError);
       reject(timeoutError);
     }, timeoutMs);
   });
+
+  const racePromises: Array<Promise<never>> = [timeoutPromise];
+  if (externalSignal) {
+    racePromises.push(
+      new Promise<never>((_resolve, reject) => {
+        const handleAbort = () => {
+          const abortError = resolveAbortReasonError(externalSignal);
+          controller.abort(abortError);
+          reject(abortError);
+        };
+        externalSignal.addEventListener("abort", handleAbort, { once: true });
+        removeExternalAbortListener = () => {
+          externalSignal.removeEventListener("abort", handleAbort);
+        };
+      }),
+    );
+  }
 
   let response;
   try {
@@ -135,8 +176,11 @@ export async function generateStructuredOutput<TSchema extends z.ZodTypeAny>(
       },
     });
 
-    response = await Promise.race([requestPromise, timeoutPromise]);
+    response = await Promise.race([requestPromise, ...racePromises]);
   } catch (error) {
+    if (externalSignal?.aborted && !timedOut) {
+      throw resolveAbortReasonError(externalSignal);
+    }
     if (error instanceof GeminiTimeoutError) {
       throw error;
     }
@@ -159,6 +203,7 @@ export async function generateStructuredOutput<TSchema extends z.ZodTypeAny>(
     if (timeoutId !== undefined) {
       clearTimeout(timeoutId);
     }
+    removeExternalAbortListener?.();
   }
 
   const rawText = response.text;

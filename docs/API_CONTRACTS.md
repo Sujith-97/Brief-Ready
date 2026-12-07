@@ -56,7 +56,7 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | `/api/projects` | `GET`, `POST` | `projectQuerySchema`, `createProjectInputSchema` | Implemented (`P4.2`: paginated/filtered list without source text; project create) |
 | `/api/projects/[projectId]` | `GET`, `PATCH` | `uuidSchema`, `updateProjectInputSchema` | Implemented (`P4.2`: detail + saved `project_sources` hydration; metadata update & archive-only lifecycle) |
 | `/api/projects/[projectId]/sources` | `GET`, `POST`, `PATCH` | `uuidSchema`, `createProjectSourceInputSchema`, `updateProjectSourceInputSchema` | Implemented (`P4.2.7`: `GET` RLS `SELECT`; `POST` via `create_project_source` RPC returning `201` or `200` `meta.replayed: true`; `PATCH` via project-scoped `update_project_source` RPC) |
-| `/api/analysis` | `POST` | `runAnalysisPayloadSchema`, `idempotencyKeySchema` | Implemented (`P4.3`: SSR `claim_analysis_run` lifecycle, idempotency replay/conflict, lease fencing; Gemini pipeline & requirement persistence pending `P4.4`–`P4.5`) |
+| `/api/analysis` | `POST` | `runAnalysisPayloadSchema`, `idempotencyKeySchema` | Implemented (`P4.3` + Combined `P4.4 + P4.5`: SSR `claim_analysis_run`, snapshot `source_text`, serialized `renew_analysis_run_lease` heartbeat, `analyzeRequirements()`, atomic `complete_analysis_run_persistence`, `D01` completed replay hydration) |
 | `/api/requirements` | `GET`, `PATCH` | `uuidSchema`, `requirementApprovalActionSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/clarifications` | `GET`, `POST`, `PATCH` | `createClarificationQuestionInputSchema`, `submitClarificationResponseInputSchema`, `reviewClarificationResponseInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/brief` | `GET`, `POST`, `PATCH` | `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
@@ -106,7 +106,7 @@ All requests require an authenticated Supabase SSR session (`401 UNAUTHORIZED` o
 
 ## Analysis Run Lifecycle Contract (`POST /api/analysis`)
 
-Implemented in `P4.3` (`src/services/analysis-run.service.ts` + `src/app/api/analysis/route.ts`) using SSR user JWT RPCs (`claim_analysis_run`, `renew_analysis_run_lease`, `complete_analysis_run_persistence`, `fail_analysis_run`). AI execution (`analyzeRequirements`) and requirement/evidence persistence remain deferred to `P4.4`–`P4.5`.
+Implemented across `P4.3` and combined `P4.4 + P4.5` ([`src/services/analysis-run.service.ts`](../src/services/analysis-run.service.ts), [`src/services/analysis-orchestration.service.ts`](../src/services/analysis-orchestration.service.ts), [`src/services/analysis-persistence.ts`](../src/services/analysis-persistence.ts), [`src/services/ai/*`](../src/services/ai/extraction.service.ts), [`src/app/api/analysis/route.ts`](../src/app/api/analysis/route.ts) with `export const maxDuration = 300`) using SSR user JWT RPCs (`claim_analysis_run`, `renew_analysis_run_lease`, `complete_analysis_run_persistence`, `fail_analysis_run`).
 
 ### Required Headers
 
@@ -121,27 +121,28 @@ Three mutually exclusive `.strict()` request shapes are supported:
 2. **Multi-source inline (`multiSourceAnalysisRequestSchema`):** `{ projectId, sources: [{ sourceTempKey, sourceType, sourceLabel, sourceText }], reanalysisMode? }` (`1..10` sources, unique `sourceTempKey`, unique case-insensitive `(sourceType, sourceLabel)`, `20..50,000` trimmed chars each, `<= 180,000` aggregate)
 3. **Saved source selection (`selectedSourcesAnalysisRequestSchema`):** `{ projectId, sourceIds: uuid[], reanalysisMode? }` (`1..10` unique source UUIDs belonging to `projectId` and owned by the caller; validated for ownership, bounds, and case-colliding `(sourceType, sourceLabel)` before RPC invocation)
 
-All source labels and texts undergo canonical outer trimming (`source-normalization.ts`), omit caller `contentHash`, and feed deterministic SHA-256 `request_hash` calculation over `{ projectId, reanalysisMode, sources }`.
+All source labels and texts undergo canonical outer trimming (`source-normalization.ts`), omit caller `contentHash`, and feed deterministic SHA-256 `request_hash` calculation over `{ projectId, reanalysisMode, sources }`. Once claimed, Stage A/B/C AI execution reads `source_text` exclusively from the persisted `analysis_run_sources` snapshot.
 
 ### Responses (`ApiSuccessResponse<AnalysisRunLifecycleResponseData>`)
 
-Internal worker fencing tokens (`claimToken`) are retained server-side inside service handles and are **never** exposed in HTTP responses.
+Internal worker fencing tokens (`claimToken`) remain server-side inside `ClaimedAnalysisRunHandle` and are **never** exposed in HTTP responses or error payloads.
 
-- **Newly Claimed Run (`201 Created`, `meta.replayed: false`):**
-  - Fresh `(projectId, ownerId, Idempotency-Key)` claim or reclaim after expired lease / failed prior attempt (`attemptNumber` incremented):
-  - `{ ok: true, data: { outcome: "claimed", run: { runId, projectId, status: "running", reanalysisMode, attemptNumber, leaseExpiresAt, projectName, projectSummary, sources } }, meta: { requestId, timestamp, replayed: false } }`
+- **Fresh Synchronous Completion (`200 OK`, `meta.replayed: false`):**
+  - Executed `claim_analysis_run` -> snapshot `analysis_run_sources.source_text` -> `analyzeRequirements()` (Stages A–E under active serialized lease heartbeat) -> atomic `complete_analysis_run_persistence`:
+  - `{ ok: true, data: { outcome: "completed", run: { runId, projectId, status: "completed", reanalysisMode, attemptNumber, leaseExpiresAt: null, completedAt, modelName, promptVersions, analysisSummary, resultSummary: { ...replayed: false }, projectName, projectSummary, sources }, analysisSummary, resultSummary, persisted: { requirementIds, missingInfoIds, clarificationQuestionIds, supersededRequirementIds }, requirements, missingInformation, clarificationQuestions, modelMetadata: { model, promptVersions } }, meta: { requestId, timestamp, replayed: false } }`
 - **Already-Running Active Lease (`200 OK`, `meta.replayed: true`):**
   - Same `Idempotency-Key` + matching `request_hash` while `status = "running"` and `lease_expires_at > now()`:
-  - Returns existing `{ outcome: "already_running", run: { ...status: "running", attemptNumber, leaseExpiresAt, sources } }` without starting a duplicate worker.
-- **Completed Run Replay (`200 OK`, `meta.replayed: true`):**
+  - Returns existing `{ outcome: "already_running", run: { ...status: "running", attemptNumber, leaseExpiresAt, sources } }` without starting a duplicate worker or invoking Gemini.
+- **Completed Run Replay (`200 OK`, `meta.replayed: true`, Decision `D01`):**
   - Same `Idempotency-Key` + matching `request_hash` for a completed run:
-  - Returns `{ outcome: "completed", run: { ...status: "completed", leaseExpiresAt: null, analysisSummary, resultSummary, sources } }`.
+  - Hydrates persisted RLS-scoped entities (`requirements` with `evidence[]` & `clarificationIds[]`, `missingInformation[]`, `clarificationQuestions[]`, `supersededRequirementIds`) and returns an equivalent `CompletedAnalysisRunResponseData` payload (`resultSummary.replayed: true`, `meta.replayed: true`) without invoking Gemini.
 
 ### Lease, Fencing & Recovery Semantics
 
-- **Initial Lease & Bounds:** Claims default to `150s` (`MIN 30s`, `MAX 1800s` per PostgreSQL clamp); lease renewals extend by `120s` (proactively triggered via `createProcessingHeartbeat` whenever remaining lease drops `<= 45s`, including inside multi-source loops), bounded by a `270s` hard execution wall-clock limit (`504 GATEWAY_TIMEOUT`).
-- **Stale Worker Fencing:** All renewals (`renew_analysis_run_lease`), completions (`complete_analysis_run_persistence`), and failures (`fail_analysis_run`) fence on `(runId, claimToken, attemptNumber)`. Stale attempts receive `409 CONFLICT` (or `markedFailed: false`) and cannot overwrite a newer attempt or completed run.
-- **Sanitized Failure Compensation:** `fail_analysis_run` strips secrets, JWTs, DSNs, and raw brief fields (`<= 280` chars) and restores `projects.status` `'analyzing' -> 'draft'` when no completed run exists.
+- **Initial Lease & Serialized Heartbeat:** Claims default to `150s` (`MIN 30s`, `MAX 1800s` per PostgreSQL clamp) with active `model_name` and `prompt_versions` metadata recorded on claim/reclaim. While Gemini runs, `startSerializedLeaseHeartbeat` schedules non-overlapping `renew_analysis_run_lease` renewals (`+120s`, triggering when remaining lease drops `<= 45s`) under a hard `270s` execution `AbortController` (`maxDuration = 300` on route).
+- **Stale Worker Fencing:** All renewals (`renew_analysis_run_lease`), completions (`complete_analysis_run_persistence`), and failures (`fail_analysis_run`) fence on `(runId, claimToken, attemptNumber)`. If a renewal or completion encounters `409 CONFLICT`, the stale execution aborts immediately without calling `fail_analysis_run` over the active attempt.
+- **Atomic Persistence & `supersede_pending`:** `complete_analysis_run_persistence` persists `requirements` (all starting `'pending'`, server-allocated `REQ-###`, full `factorRationales` & `ambiguityNotes`), `requirement_evidence` (bound to `analysisRunSourceId` & `projectSourceId`), `missing_information`, `missing_information_requirements`, and `clarification_questions` in one transaction, running `supersede_pending_requirements` atomically when `reanalysisMode = "supersede_pending"` and transitioning non-archived `projects.status` to `'in_review'`.
+- **Sanitized Failure Compensation:** Pre-persistence errors trigger `fail_analysis_run`, stripping secrets, JWTs, DSNs, `claimToken`, and raw `sourceText` (`<= 280` chars) and restoring `projects.status` `'analyzing' -> 'draft'` when no completed run exists.
 
 ### Failure Statuses
 
@@ -150,5 +151,7 @@ Internal worker fencing tokens (`claimToken`) are retained server-side inside se
 - `404 NOT_FOUND` — unowned/missing `projectId` or cross-project/unowned `sourceIds`
 - `409 CONFLICT` — `Idempotency-Key` reused with different payload hash, archived project, or stale claim fence
 - `413 PAYLOAD_TOO_LARGE` — JSON body > 256 KiB
-- `503 SERVICE_UNAVAILABLE` — PostgreSQL/PostgREST outage or connection failure
-- `504 GATEWAY_TIMEOUT` — hard execution time limit exceeded
+- `422 UNPROCESSABLE_ENTITY` — empty AI output or domain invariant breach
+- `502 BAD_GATEWAY` — Gemini upstream API failure, invalid structured JSON, or strict Stage E verbatim grounding failure
+- `503 SERVICE_UNAVAILABLE` — Gemini configuration missing (`GEMINI_API_KEY`) or PostgreSQL/PostgREST outage
+- `504 GATEWAY_TIMEOUT` — Gemini request timeout or `270s` hard execution wall-clock limit exceeded

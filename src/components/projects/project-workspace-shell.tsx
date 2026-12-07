@@ -637,25 +637,73 @@ export function ProjectWorkspaceShell({
         body: JSON.stringify(parsed.data),
       });
 
-      if (response.ok) {
-        pendingSubmissionRef.current = null;
-      }
-
       const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: {
+          outcome?: "claimed" | "already_running" | "completed";
+          run?: {
+            attemptNumber?: number;
+          };
+          resultSummary?: {
+            confirmedCount?: number;
+            unclearCount?: number;
+            missingInfoCount?: number;
+            clarificationQuestionCount?: number;
+          };
+        };
+        meta?: { replayed?: boolean };
         error?: {
           message?: string;
           details?: { issues?: Array<{ message?: string }> };
         };
       };
 
-      const specificIssue = payload.error?.details?.issues?.[0]?.message;
+      if (!response.ok || !payload.ok || !payload.data) {
+        const specificIssue = payload.error?.details?.issues?.[0]?.message;
+        setAnalysisFeedback({
+          type: response.status === 501 ? "info" : "error",
+          message:
+            specificIssue ??
+            payload.error?.message ??
+            `Analysis endpoint returned HTTP ${response.status}.`,
+        });
+        return;
+      }
+
+      if (payload.data.outcome === "already_running") {
+        const attempt = payload.data.run?.attemptNumber ?? 1;
+        setAnalysisFeedback({
+          type: "info",
+          message: `Analysis run (attempt ${attempt}) is already executing. Retry shortly with the same submission to retrieve results.`,
+        });
+        return;
+      }
+
+      pendingSubmissionRef.current = null;
+      const summary = payload.data.resultSummary;
+      const countNotice = summary
+        ? `${summary.confirmedCount ?? 0} confirmed, ${summary.unclearCount ?? 0} unclear requirements, ${summary.missingInfoCount ?? 0} missing decisions, ${summary.clarificationQuestionCount ?? 0} clarification questions.`
+        : "Analysis run completed and persisted.";
+
       setAnalysisFeedback({
-        type: response.status === 501 ? "info" : "error",
-        message:
-          specificIssue ??
-          payload.error?.message ??
-          `Analysis endpoint returned HTTP ${response.status}.`,
+        type: "info",
+        message: `${
+          payload.meta?.replayed ? "Loaded existing analysis run: " : "Analysis completed: "
+        }${countNotice}`,
       });
+
+      const refreshResponse = await fetch(`/api/projects/${projectId}`, {
+        cache: "no-store",
+      });
+      if (refreshResponse.ok) {
+        const refreshPayload = (await refreshResponse.json()) as {
+          ok?: boolean;
+          data?: ProjectDetailResult;
+        };
+        if (refreshPayload.ok && refreshPayload.data) {
+          applyLoadedProject(refreshPayload.data);
+        }
+      }
     } catch {
       setAnalysisFeedback({
         type: "error",

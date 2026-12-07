@@ -93,6 +93,7 @@ export type AnalyzeRequirementsInput =
 export interface AnalyzeRequirementsDependencies {
   generateStructured?: typeof generateStructuredOutput;
   model?: string;
+  signal?: AbortSignal;
 }
 
 export interface AnalyzedRequirementDraft {
@@ -373,13 +374,30 @@ export interface ClassificationCandidateInput {
 export function sanitizeCandidatesForClassification(
   candidates: AiExtractedRequirement[],
 ): ClassificationCandidateInput[] {
-  return candidates.map((candidate) => ({
-    tempKey: candidate.tempKey,
-    title: candidate.title,
-    description: candidate.description,
-    category: candidate.category,
-    evidence: candidate.evidence,
-  }));
+  const seen = new Set<string>();
+  const reserved = new Set<string>(candidates.map((candidate) => candidate.tempKey));
+  let nextSeq = 1;
+
+  return candidates.map((candidate) => {
+    let tempKey = candidate.tempKey;
+    if (seen.has(tempKey)) {
+      while (reserved.has(`req-${nextSeq}`) || seen.has(`req-${nextSeq}`)) {
+        nextSeq += 1;
+      }
+      tempKey = `req-${nextSeq}`;
+      nextSeq += 1;
+    }
+    seen.add(tempKey);
+    reserved.add(tempKey);
+
+    return {
+      tempKey,
+      title: candidate.title,
+      description: candidate.description,
+      category: candidate.category,
+      evidence: candidate.evidence,
+    };
+  });
 }
 
 function normalizeAndValidateInput(input: AnalyzeRequirementsInput): {
@@ -578,6 +596,24 @@ function buildScoredRequirementDraft(
   };
 }
 
+function throwIfAnalysisAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) {
+    return;
+  }
+
+  if (signal.reason instanceof Error) {
+    throw signal.reason;
+  }
+
+  const abortError = new Error(
+    typeof signal.reason === "string" && signal.reason.trim()
+      ? signal.reason
+      : "AI requirement analysis aborted.",
+  );
+  abortError.name = "AbortError";
+  throw abortError;
+}
+
 /**
  * Orchestrates the full AI Requirement Intelligence pipeline:
  * Stage A: Requirement Extraction (per source to preserve attribution)
@@ -590,6 +626,8 @@ export async function analyzeRequirements(
   input: AnalyzeRequirementsInput,
   dependencies: AnalyzeRequirementsDependencies = {},
 ): Promise<AnalyzeRequirementsResult> {
+  throwIfAnalysisAborted(dependencies.signal);
+
   const { projectId, projectName, projectSummary, projectContextName, sources } =
     normalizeAndValidateInput(input);
   const runStructured =
@@ -601,6 +639,7 @@ export async function analyzeRequirements(
   const stageASummaries: string[] = [];
 
   for (const source of sources) {
+    throwIfAnalysisAborted(dependencies.signal);
     const extractionPrompt = buildRequirementExtractionPromptParts({
       projectName: projectContextName,
       sourceLabel: source.sourceLabel,
@@ -614,6 +653,7 @@ export async function analyzeRequirements(
       responseJsonSchema: AI_ANALYSIS_STRUCTURED_OUTPUT_JSON_SCHEMA,
       schema: aiAnalysisStructuredOutputSchema,
       ...(dependencies.model ? { model: dependencies.model } : {}),
+      ...(dependencies.signal ? { abortSignal: dependencies.signal } : {}),
     });
 
     stageAConfirmed.push(...stageAOutput.confirmedRequirements);
@@ -622,6 +662,8 @@ export async function analyzeRequirements(
       stageASummaries.push(stageAOutput.analysisSummary.trim());
     }
   }
+
+  throwIfAnalysisAborted(dependencies.signal);
 
   // Stage B: Independently classify sanitized candidates against attributed original sources
   const extractedCandidates = [...stageAConfirmed, ...stageAUnclear];
@@ -641,7 +683,10 @@ export async function analyzeRequirements(
     responseJsonSchema: AI_CLASSIFICATION_STAGE_JSON_SCHEMA,
     schema: aiClassificationStageOutputSchema,
     ...(dependencies.model ? { model: dependencies.model } : {}),
+    ...(dependencies.signal ? { abortSignal: dependencies.signal } : {}),
   });
+
+  throwIfAnalysisAborted(dependencies.signal);
 
   // Enforce strict schema & deterministic reference/classification consistency
   // even when callers inject a custom generateStructured dependency in tests.
@@ -682,13 +727,18 @@ export async function analyzeRequirements(
     unresolvedImplementationDetails: stageBOutput.unresolvedImplementationDetails,
   });
 
+  throwIfAnalysisAborted(dependencies.signal);
+
   const rawStageCOutput = await runStructured({
     systemInstruction: missingInfoPrompt.systemInstruction,
     userPrompt: missingInfoPrompt.userPrompt,
     responseJsonSchema: AI_MISSING_INFO_STAGE_JSON_SCHEMA,
     schema: aiMissingInfoStageOutputSchema,
     ...(dependencies.model ? { model: dependencies.model } : {}),
+    ...(dependencies.signal ? { abortSignal: dependencies.signal } : {}),
   });
+
+  throwIfAnalysisAborted(dependencies.signal);
 
   // Fail closed on any non-null fabricated evidence before strict Zod checks,
   // then validate strict Stage C properties even when generateStructured is injected.

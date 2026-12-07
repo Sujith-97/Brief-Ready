@@ -1,9 +1,9 @@
 # BriefReady AI/ML Module — Backend Integration Readiness Guide
 
 **Branch:** `sujith/ai-requirement-intelligence`  
-**Status Summary:** AI Module (Milestones 1–6D.3) **Implemented & Evaluated** | Database Schema & Hardening (`000001`–`000008`) **Implemented, Deployed & Behavioral-Tested on Dev** | Shared Contracts/Types/Validation **Implemented** | Phase 4 Backend Route/Service Persistence Wiring **Pending (Not Complete)**
+**Status Summary:** AI Module (Milestones 1–6D.3) **Implemented & Evaluated** | Database Schema & Hardening (`000001`–`000009`) **Implemented, Deployed & Live-Verified on Dev** | Shared Contracts/Types/Validation **Implemented** | Phase 4 Backend (`P4.1`–`P4.5`: Auth/Errors, Projects/Sources, Analysis Lifecycle, AI Orchestration, Atomic Persistence & `D01` Replay Hydration) **Implemented & Verified** (`P4.6`–`P4.10` Domain Routes Pending)
 
-> **Important Scope Statement:** Backend integration is **not complete**. While the AI orchestration pipeline, shared TypeScript/Zod contracts, provenance mappers, and PostgreSQL schema/RPC hardening (`000001`–`000008`) are implemented, backend runtime service classes (`src/services/*.service.ts`, `src/services/ai/*.service.ts`) and route handlers (`src/app/api/*`) still return `501 NOT_IMPLEMENTED` until Phase 4 wires end-to-end persistence and API execution.
+> **Current Scope Statement:** Milestones `P4.1`–`P4.5` are complete: authenticated project/source management (`/api/projects*`) and end-to-end AI analysis orchestration + atomic persistence + completed replay hydration (`/api/analysis`, `src/services/analysis-orchestration.service.ts`, `src/services/analysis-persistence.ts`, `src/services/ai/*`) run strictly through user-JWT SSR Supabase clients and deployed transactional RPCs without `service_role`. Domain review/delivery endpoints (`/api/requirements`, `/api/clarifications`, `/api/brief`, `/api/tasks`, `/api/readiness`) still throw `501 NOT_IMPLEMENTED` pending `P4.6`–`P4.10`.
 
 ---
 
@@ -11,10 +11,10 @@
 
 | Layer / Component | Implementation State | Supabase Cloud / Live Verification | Pending Phase 4 Work |
 | :--- | :--- | :--- | :--- |
-| **AI Extraction, Classification, Missing Info & Orchestration** (`src/lib/ai/`, `src/lib/gemini/`, `src/prompts/`, `src/lib/scoring/importance.ts`) | **Implemented** (Milestones 1–6D.3; prompts `extract-requirements-v5`, `classify-requirements-v8`, `analyze-missing-info-v7`) | **Evaluated:** Milestone 6D.3 controlled live eval passed `3/3` frozen briefs (`24/24` requirements, `16/16` linked MDs/CQs, `0` retries, `0` grounding errors) | Wire into `GeminiExtractionService` / `POST /api/analysis` (or pass single-source/multi-source payloads end-to-end) |
-| **Shared Contracts, Domain Guards, Validation & API Error Handling** (`src/types/`, `src/lib/validation/`, `src/lib/domain-guards.ts`, `src/lib/api/`) | **Implemented** (`Database` types for 13 tables & 13 RPCs, multi-source Zod schemas, `handleGeminiError`, `Idempotency-Key` parser, provenance mappers) | **Unit-tested** in Vitest (`contracts`, `importance`, `ai-*`, `sql-migrations-audit`) | Wire route handlers & services to use these mappers/contracts at runtime |
-| **PostgreSQL Migrations (`000001`–`000008`)** (`supabase/migrations/`) | **Implemented** (`20261205000001` + `20261207000001`–`000008`) and verified by static SQL audit tests | **Deployed & Live-Tested** on `Brief Ready Development` (`ubgompdlvsubvhatafao`): `34/34` behavioral security tests passed (`T1.1`–`T6.5`) | Execute approved Phase 3.3.4 cleanup of synthetic `b33p33_1796646353900_851a90` test fixture before live E2E runs |
-| **Backend Services & Next.js API Routes** (`src/services/*`, `src/app/api/*`) | **Stubs / Partial Wiring:** Only `POST /api/analysis` validates `Idempotency-Key` + `runAnalysisPayloadSchema` + auth before calling `requirementExtractionService.extract()`; all DB/AI service methods throw `NotImplementedServiceError` (`501`) | **Mocked 501 tests only** in [api-routes.test.ts](../tests/integration/api-routes.test.ts) | Implement all `Supabase*Service` classes, `GeminiExtractionService`, `POST /api/analysis` RPC workflow, all CRUD/review routes, and full integration tests |
+| **AI Extraction, Classification, Missing Info & Orchestration** (`src/lib/ai/`, `src/lib/gemini/`, `src/prompts/`, `src/lib/scoring/importance.ts`, `src/services/ai/*`) | **Implemented & Integrated (`P4.4`)** (`extract-requirements-v5`, `classify-requirements-v8`, `analyze-missing-info-v7`, `GeminiExtractionService`, `GeminiClassificationService`, `GeminiMissingInfoService`) | **Verified Mocked + Live:** Milestone 6D.3 (`3/3` briefs) plus live `P4.4+P4.5` end-to-end test against `ubgompdlvsubvhatafao` + Gemini (`gemini-3.5-flash-lite`) | Completed for `POST /api/analysis`; preserves strict grounding, deterministic scoring, and Stage A candidate disambiguation |
+| **Shared Contracts, Domain Guards, Validation & API Error Handling** (`src/types/`, `src/lib/validation/`, `src/lib/domain-guards.ts`, `src/lib/api/`) | **Implemented (`P4.1`)** (`Database` types for 13 tables & 15+ RPCs, multi-source Zod schemas, PostgREST error mapper, `sanitizeErrorMessage` redacting `rawText`/`sourceText`/`claimToken`, `D01` hydrated response types) | **Unit-tested** in Vitest (`contracts`, `backend-foundation`, `source-normalization`, `importance`, `ai-*`, `analysis-*`) | Used actively by `/api/projects*` and `/api/analysis`; remaining routes reuse shared mappers in `P4.6`–`P4.10` |
+| **PostgreSQL Migrations (`000001`–`000009`)** (`supabase/migrations/`) | **Implemented** (`20261205000001` + `20261207000001`–`000009`) and verified by static SQL audit tests | **Deployed & Live-Tested** on `Brief Ready Development` (`ubgompdlvsubvhatafao`): `34/34` baseline security tests + `000009` source RPC checks + `P4.4+P4.5` live flow | Zero pending migrations (`000010` explicitly excluded); retain the `29` Phase 3.3.3 synthetic records cleanly |
+| **Backend Services & Next.js API Routes** (`src/services/*`, `src/app/api/*`) | **`P4.2`–`P4.5` Complete:** `projects*` and `analysis` routes + orchestration/persistence implemented via user-JWT RLS/RPCs; `requirements`, `clarifications`, `brief`, `tasks`, `readiness` await `P4.6`–`P4.10` | **Mocked + Live Verified:** Mocked unit/route suite passes (`180+` tests) + live `P4.4+P4.5` verification on `ubgompdlvsubvhatafao` | Implement `P4.6`–`P4.10` services/routes and full E2E suite in `P4.11` |
 
 ---
 
@@ -212,22 +212,21 @@ Rather than issuing direct table inserts (which fail under `000006`/`000007` RLS
 
 ## 8. Remaining Phase 4 Backend Integration Tasks
 
-1. **Cleanup Remaining Dev Test Fixture:** Execute approved Phase 3.3.4 cleanup of the `29` synthetic `b33p33_1796646353900_851a90` rows in `ubgompdlvsubvhatafao`.
-2. **Implement `GeminiExtractionService` & `POST /api/analysis`:** Replace `NotImplementedServiceError` stub in [`src/services/ai/extraction.service.ts`](../src/services/ai/extraction.service.ts) and wire [`src/app/api/analysis/route.ts`](../src/app/api/analysis/route.ts) to project ownership checks, `claim_analysis_run`, `analyzeRequirements()`, `mapAiRequirementToDraft()`, `fail_analysis_run`, and `complete_analysis_run_persistence`.
-3. **Implement Core Domain Services via User-JWT RPCs & Direct-RLS Queries:**
-   - `SupabaseProjectService` (`src/services/project.service.ts`): `SELECT`/`INSERT`/`UPDATE` on `projects` (archive-only, never `DELETE`).
-   - `SupabaseRequirementService` (`src/services/requirement.service.ts`): `SELECT` + `review_requirement_approval`, `create_requirement_with_evidence`, `update_requirement_details`, `add_client_instruction_evidence`.
-   - `SupabaseClarificationService` (`src/services/clarification.service.ts`): `clarification_questions` CRUD + `pending_review` `clarification_responses` insert + `review_clarification_response_atomic`.
-   - `SupabaseChecklistService` (`src/services/checklist.service.ts`): direct-RLS `checklist_tasks` CRUD (trigger enforces `approved` requirements only).
-   - `SupabaseReadinessService` & `SupabaseBriefService` (`src/services/readiness.service.ts`, `src/services/brief.service.ts`): `compute_project_readiness_metrics`, `record_readiness_assessment`, `create_requirement_brief_version`, `update_requirement_brief_section`.
-4. **Update API Route Handlers & Integration Tests:** Wire remaining routes (`projects`, `projects/[projectId]`, `requirements`, `clarifications`, `tasks`, `readiness`, `brief`) and replace `501 NOT_IMPLEMENTED` assertions in [`tests/integration/api-routes.test.ts`](../tests/integration/api-routes.test.ts) with comprehensive integration coverage.
+1. **Completed (`P4.1`–`P4.5`):**
+   - `P4.1` SSR auth context & PostgREST error/redaction foundation (`src/lib/auth/session.ts`, `src/lib/api/db-errors.ts`, `src/lib/api/errors.ts`).
+   - `P4.2` Project & source RPC/RLS integration including Migration `000009` (`src/services/project.service.ts`, `/api/projects*`).
+   - `P4.3`–`P4.5` Combined analysis-run lifecycle, AI orchestration (`analyzeRequirements()` + `src/services/ai/*`), serialized lease heartbeat (`270s` hard ceiling, `maxDuration = 300`), atomic `complete_analysis_run_persistence` (`src/services/analysis-persistence.ts`), `D01` completed replay hydration, and `ProjectWorkspaceShell.handleRunAnalysis()` fix.
+2. **Preserve Dev Baseline Policy (`D17`):** Retain the `29` isolated synthetic Phase 3.3.3 rows cleanly in `ubgompdlvsubvhatafao`; future live suites must provision unique ephemeral accounts and clean up only their own records.
+3. **Implement Remaining Domain Services via User-JWT RPCs & Direct-RLS Queries (`P4.6`–`P4.10`):**
+   - `SupabaseRequirementService` (`src/services/requirement.service.ts`, `P4.6`): `SELECT` + `review_requirement_approval`, `create_requirement_with_evidence`, `update_requirement_details`, `add_client_instruction_evidence`.
+   - `SupabaseClarificationService` (`src/services/clarification.service.ts`, `P4.7`): `clarification_questions` CRUD + `pending_review` `clarification_responses` insert + `review_clarification_response_atomic`.
+   - `SupabaseBriefService` & `SupabaseChecklistService` & `SupabaseReadinessService` (`P4.8`–`P4.10`): `create_requirement_brief_version`, `update_requirement_brief_section`, direct-RLS `checklist_tasks` CRUD, `compute_project_readiness_metrics`, `record_readiness_assessment`.
+4. **Update Remaining Route Handlers & Full Integration/E2E Tests (`P4.6`–`P4.11`):** Wire `requirements`, `clarifications`, `brief`, `tasks`, `readiness`, replace remaining `501` assertions in [`tests/integration/api-routes.test.ts`](../tests/integration/api-routes.test.ts), and execute full `P4.11` security + Playwright E2E coverage.
 
 ---
 
 ## 9. Acceptance Gates for Phase 4 Completion
 
-- [ ] `npm run typecheck` passes cleanly (`tsc --noEmit`).
-- [ ] `npm run lint` passes cleanly (`eslint .`).
-- [ ] `npm test` passes across all unit tests and newly wired API integration tests.
-- [ ] `npm run build` completes without pulling server-only modules or server secrets into client bundles.
-- [ ] Live end-to-end verification confirms auth isolation (`401`/`403`/`404`), idempotent `claim_analysis_run` + replay, grounding fail-closed rollback, `approval_status = "pending"` default, atomic clarification evidence attachment (`review_clarification_response_atomic`), checklist approval guard, readiness metric exclusions (`rejected` / `superseded`), and zero runtime usage of `service_role`.
+- [x] `npm run typecheck`, `npm run lint`, `npm run test`, `npm run verify`, and `npm run build` pass cleanly for `P4.1`–`P4.5`.
+- [x] Live end-to-end verification on `ubgompdlvsubvhatafao` confirms auth isolation (`404` ownership masking), idempotent `claim_analysis_run` + `D01` hydrated replay without re-invoking Gemini, `complete_analysis_run_persistence` atomic rollback on invalid refs, `supersede_pending` preservation of `'approved'` requirements, lease renewal, stale claim fencing (`[CONFLICT]`), and zero runtime usage of `service_role`.
+- [ ] Complete `P4.6`–`P4.11` gates: `approval_status = "pending"` manual edits/review (`P4.6`), atomic clarification evidence attachment (`review_clarification_response_atomic`, `P4.7`), brief versioning (`P4.8`), checklist approval guard (`P4.9`), readiness metric exclusions (`rejected` / `superseded`, `P4.10`), and full E2E verification (`P4.11`).
