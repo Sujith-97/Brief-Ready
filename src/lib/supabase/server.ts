@@ -1,13 +1,15 @@
 import "server-only";
 
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { getPublicEnv } from "@/lib/env";
 import { getServerEnv } from "@/lib/env.server";
 import type { Database } from "@/types";
 
-export async function createSupabaseServerClient() {
+export type AppSupabaseClient = SupabaseClient<Database>;
+
+export async function createSupabaseServerClient(): Promise<AppSupabaseClient | null> {
   const { supabaseUrl, supabaseAnonKey, isSupabaseConfigured } = getPublicEnv();
   if (!isSupabaseConfigured || !supabaseUrl || !supabaseAnonKey) {
     return null;
@@ -15,6 +17,9 @@ export async function createSupabaseServerClient() {
 
   const cookieStore = await cookies();
 
+  // @supabase/ssr 0.6.x declares 3 type arguments on SupabaseClient whereas
+  // @supabase/supabase-js 2.49+ adds SchemaNameOrClientOptions as arg 2.
+  // Re-asserting SupabaseClient<Database> restores full Database table/RPC typing.
   return createServerClient<Database>(supabaseUrl, supabaseAnonKey, {
     cookies: {
       getAll() {
@@ -36,7 +41,7 @@ export async function createSupabaseServerClient() {
         }
       },
     },
-  });
+  }) as unknown as AppSupabaseClient;
 }
 
 /**

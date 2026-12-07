@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./supabase-service";
 export * from "./project.service";
 export * from "./requirement.service";
 export * from "./clarification.service";

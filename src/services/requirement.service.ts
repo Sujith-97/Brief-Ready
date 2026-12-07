@@ -14,6 +14,10 @@ import type {
   SourceEvidence,
 } from "@/types";
 import {
+  SupabaseDomainService,
+  type SupabaseServiceDependencies,
+} from "./supabase-service";
+import {
   DomainInvariantError,
   NotImplementedServiceError,
   type RequirementService,
@@ -203,7 +207,13 @@ export function mapAiRequirementToDraft(
   };
 }
 
-export class SupabaseRequirementService implements RequirementService {
+export class SupabaseRequirementService
+  extends SupabaseDomainService
+  implements RequirementService
+{
+  constructor(dependencies?: SupabaseServiceDependencies) {
+    super(dependencies);
+  }
   async listByProject(
     ctx: ServiceContext,
     projectId: string,

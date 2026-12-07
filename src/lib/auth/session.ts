@@ -7,15 +7,19 @@ import {
   apiNotFound,
   apiUnauthorized,
 } from "@/lib/api/response";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  createSupabaseServerClient,
+  type AppSupabaseClient,
+} from "@/lib/supabase/server";
 import type { ApiErrorResponse } from "@/types";
 
 export interface AuthenticatedContext {
   user: User;
+  supabase: AppSupabaseClient;
 }
 
 export async function getAuthenticatedUser(): Promise<
-  | { status: "authenticated"; user: User }
+  | { status: "authenticated"; user: User; supabase: AppSupabaseClient }
   | { status: "unauthenticated" }
   | { status: "unconfigured" }
 > {
@@ -29,11 +33,11 @@ export async function getAuthenticatedUser(): Promise<
     return { status: "unauthenticated" };
   }
 
-  return { status: "authenticated", user: data.user };
+  return { status: "authenticated", user: data.user, supabase };
 }
 
 export async function requireAuthenticatedUser(requestId?: string): Promise<
-  | { ok: true; user: User }
+  | { ok: true; user: User; supabase: AppSupabaseClient }
   | { ok: false; response: NextResponse<ApiErrorResponse> }
 > {
   const authResult = await getAuthenticatedUser();
@@ -64,7 +68,11 @@ export async function requireAuthenticatedUser(requestId?: string): Promise<
     };
   }
 
-  return { ok: true, user: authResult.user };
+  return {
+    ok: true,
+    user: authResult.user,
+    supabase: authResult.supabase,
+  };
 }
 
 /**

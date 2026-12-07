@@ -1,10 +1,16 @@
-import { handleRouteError, parseAndValidateBody } from "@/lib/api/handler";
+import {
+  handleRouteError,
+  parseAndValidateBody,
+  resolveRequestId,
+} from "@/lib/api/handler";
 import { apiSuccess, apiValidationError } from "@/lib/api/response";
 import { requireAuthenticatedUser } from "@/lib/auth/session";
 import { createProjectInputSchema, projectQuerySchema } from "@/lib/validation";
-import { projectService } from "@/services";
+import { createServiceContext, projectService } from "@/services";
 
 export async function GET(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
     const url = new URL(request.url);
     const queryResult = projectQuerySchema.safeParse({
@@ -13,38 +19,41 @@ export async function GET(request: Request) {
     });
 
     if (!queryResult.success) {
-      return apiValidationError(queryResult.error);
+      return apiValidationError(queryResult.error, undefined, requestId);
     }
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const projects = await projectService.listProjects({
-      userId: auth.user.id,
-    });
-    return apiSuccess({ projects });
+    const projects = await projectService.listProjects(
+      createServiceContext(auth, requestId),
+    );
+    return apiSuccess({ projects }, 200, requestId);
   } catch (error) {
-    return handleRouteError(error);
+    return handleRouteError(error, requestId);
   }
 }
 
 export async function POST(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
     const bodyResult = await parseAndValidateBody(
       request,
       createProjectInputSchema,
+      requestId,
     );
     if (!bodyResult.ok) return bodyResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const project = await projectService.createProject(
-      { userId: auth.user.id },
+      createServiceContext(auth, requestId),
       bodyResult.data,
     );
-    return apiSuccess({ project }, 201);
+    return apiSuccess({ project }, 201, requestId);
   } catch (error) {
-    return handleRouteError(error);
+    return handleRouteError(error, requestId);
   }
 }

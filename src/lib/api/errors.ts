@@ -11,6 +11,10 @@ export function sanitizeErrorMessage(message: string): string {
       /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
       "[REDACTED_JWT]",
     )
+    .replace(
+      /\bpostgres(?:ql)?:\/\/[^\s"']+/gi,
+      "postgresql://[REDACTED]",
+    )
     .replace(/DETAIL:\s*[^\n]+/gi, "DETAIL: [REDACTED]")
     .trim();
 
@@ -54,6 +58,29 @@ export function sanitizeErrorForLog(error: unknown): SanitizedErrorLog {
     return {
       name: "NonErrorThrown",
       message: sanitizeErrorMessage(error),
+    };
+  }
+
+  if (error && typeof error === "object") {
+    const record = error as {
+      name?: unknown;
+      message?: unknown;
+      code?: unknown;
+      status?: unknown;
+    };
+    const message =
+      typeof record.message === "string"
+        ? sanitizeErrorMessage(record.message)
+        : "Structured non-error object thrown during request handling.";
+
+    return {
+      name:
+        typeof record.name === "string" && record.name.trim()
+          ? record.name
+          : "DatabaseOrObjectError",
+      message,
+      ...(typeof record.code === "string" ? { code: record.code } : {}),
+      ...(typeof record.status === "number" ? { status: record.status } : {}),
     };
   }
 

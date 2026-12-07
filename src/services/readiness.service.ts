@@ -2,12 +2,22 @@ import "server-only";
 
 import type { ReadinessAssessment } from "@/types";
 import {
+  SupabaseDomainService,
+  type SupabaseServiceDependencies,
+} from "./supabase-service";
+import {
   NotImplementedServiceError,
   type ReadinessService,
   type ServiceContext,
 } from "./types";
 
-export class SupabaseReadinessService implements ReadinessService {
+export class SupabaseReadinessService
+  extends SupabaseDomainService
+  implements ReadinessService
+{
+  constructor(dependencies?: SupabaseServiceDependencies) {
+    super(dependencies);
+  }
   async assessProject(
     ctx: ServiceContext,
     projectId: string,

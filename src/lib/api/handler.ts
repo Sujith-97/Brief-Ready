@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z, ZodError } from "zod";
+import { translateDatabaseError } from "@/lib/api/db-errors";
 import {
   AppError,
   getDefaultSafeServerMessage,
@@ -152,6 +153,23 @@ export function handleRouteError(
 
   if (error instanceof ZodError) {
     return apiValidationError(error, undefined, requestId);
+  }
+
+  const dbError = translateDatabaseError(error);
+  if (dbError) {
+    console.error("[BriefReady DB Error]", {
+      requestId,
+      ...sanitizeErrorForLog(error),
+      mappedCode: dbError.code,
+      mappedStatus: dbError.status,
+    });
+
+    const message = dbError.exposeMessage
+      ? sanitizeErrorMessage(dbError.message)
+      : getDefaultSafeServerMessage(dbError.code);
+    const details = dbError.exposeDetails ? dbError.details : undefined;
+
+    return apiError(dbError.code, message, dbError.status, details, requestId);
   }
 
   console.error("[BriefReady API Error]", {

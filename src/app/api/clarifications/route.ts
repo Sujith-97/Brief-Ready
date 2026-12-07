@@ -3,6 +3,7 @@ import {
   handleRouteError,
   parseAndValidateBody,
   parseRequiredProjectIdQuery,
+  resolveRequestId,
 } from "@/lib/api/handler";
 import { apiSuccess } from "@/lib/api/response";
 import { requireAuthenticatedUser } from "@/lib/auth/session";
@@ -11,7 +12,7 @@ import {
   reviewClarificationResponseInputSchema,
   submitClarificationResponseInputSchema,
 } from "@/lib/validation";
-import { clarificationService } from "@/services";
+import { clarificationService, createServiceContext } from "@/services";
 
 const clarificationPostSchema = z.discriminatedUnion("action", [
   createClarificationQuestionInputSchema.extend({
@@ -23,69 +24,79 @@ const clarificationPostSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function GET(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
-    const queryResult = parseRequiredProjectIdQuery(request);
+    const queryResult = parseRequiredProjectIdQuery(request, requestId);
     if (!queryResult.ok) return queryResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const clarifications = await clarificationService.listByProject(
-      { userId: auth.user.id },
+      createServiceContext(auth, requestId),
       queryResult.projectId,
     );
-    return apiSuccess({ clarifications });
+    return apiSuccess({ clarifications }, 200, requestId);
   } catch (error) {
-    return handleRouteError(error);
+    return handleRouteError(error, requestId);
   }
 }
 
 export async function POST(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
     const bodyResult = await parseAndValidateBody(
       request,
       clarificationPostSchema,
+      requestId,
     );
     if (!bodyResult.ok) return bodyResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
+
+    const ctx = createServiceContext(auth, requestId);
 
     if (bodyResult.data.action === "create_question") {
       const question = await clarificationService.createQuestion(
-        { userId: auth.user.id },
+        ctx,
         bodyResult.data,
       );
-      return apiSuccess({ question }, 201);
+      return apiSuccess({ question }, 201, requestId);
     }
 
     const response = await clarificationService.submitResponse(
-      { userId: auth.user.id },
+      ctx,
       bodyResult.data,
     );
-    return apiSuccess({ response }, 201);
+    return apiSuccess({ response }, 201, requestId);
   } catch (error) {
-    return handleRouteError(error);
+    return handleRouteError(error, requestId);
   }
 }
 
 export async function PATCH(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
     const bodyResult = await parseAndValidateBody(
       request,
       reviewClarificationResponseInputSchema,
+      requestId,
     );
     if (!bodyResult.ok) return bodyResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
     const response = await clarificationService.reviewResponse(
-      { userId: auth.user.id },
+      createServiceContext(auth, requestId),
       bodyResult.data,
     );
-    return apiSuccess({ response });
+    return apiSuccess({ response }, 200, requestId);
   } catch (error) {
-    return handleRouteError(error);
+    return handleRouteError(error, requestId);
   }
 }

@@ -3,12 +3,22 @@ import "server-only";
 import type { UpdateBriefSectionInput } from "@/lib/validation";
 import type { RequirementBrief } from "@/types";
 import {
+  SupabaseDomainService,
+  type SupabaseServiceDependencies,
+} from "./supabase-service";
+import {
   NotImplementedServiceError,
   type BriefService,
   type ServiceContext,
 } from "./types";
 
-export class SupabaseBriefService implements BriefService {
+export class SupabaseBriefService
+  extends SupabaseDomainService
+  implements BriefService
+{
+  constructor(dependencies?: SupabaseServiceDependencies) {
+    super(dependencies);
+  }
   async getLatestBrief(
     ctx: ServiceContext,
     projectId: string,

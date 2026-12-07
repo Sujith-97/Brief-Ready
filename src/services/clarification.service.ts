@@ -16,6 +16,10 @@ import type {
   SourceEvidence,
 } from "@/types";
 import {
+  SupabaseDomainService,
+  type SupabaseServiceDependencies,
+} from "./supabase-service";
+import {
   DomainInvariantError,
   NotImplementedServiceError,
   type ClarificationService,
@@ -100,7 +104,13 @@ export function buildClarificationEvidenceDraft(
   };
 }
 
-export class SupabaseClarificationService implements ClarificationService {
+export class SupabaseClarificationService
+  extends SupabaseDomainService
+  implements ClarificationService
+{
+  constructor(dependencies?: SupabaseServiceDependencies) {
+    super(dependencies);
+  }
   async listByProject(
     ctx: ServiceContext,
     projectId: string,

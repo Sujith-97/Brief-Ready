@@ -3,12 +3,23 @@ import "server-only";
 import type { CreateProjectInput, UpdateProjectInput } from "@/lib/validation";
 import type { Project } from "@/types";
 import {
+  SupabaseDomainService,
+  type SupabaseServiceDependencies,
+} from "./supabase-service";
+import {
   NotImplementedServiceError,
   type ProjectService,
   type ServiceContext,
 } from "./types";
 
-export class SupabaseProjectService implements ProjectService {
+export class SupabaseProjectService
+  extends SupabaseDomainService
+  implements ProjectService
+{
+  constructor(dependencies?: SupabaseServiceDependencies) {
+    super(dependencies);
+  }
+
   async listProjects(ctx: ServiceContext): Promise<Project[]> {
     void ctx;
     throw new NotImplementedServiceError(

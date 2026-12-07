@@ -1,3 +1,4 @@
+import type { AppSupabaseClient } from "@/lib/supabase/server";
 import type {
   AiAnalysisStructuredOutput,
   AiExtractedRequirement,
@@ -45,6 +46,8 @@ export class DomainInvariantError extends Error {
 
 export interface ServiceContext {
   userId: string;
+  supabase: AppSupabaseClient;
+  requestId?: string;
 }
 
 export interface ProjectService {

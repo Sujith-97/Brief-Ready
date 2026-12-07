@@ -7,6 +7,10 @@ import type {
 } from "@/lib/validation";
 import type { ChecklistTask, Requirement } from "@/types";
 import {
+  SupabaseDomainService,
+  type SupabaseServiceDependencies,
+} from "./supabase-service";
+import {
   DomainInvariantError,
   NotImplementedServiceError,
   type ChecklistService,
@@ -23,7 +27,13 @@ export function assertChecklistRequirementEligible(
   }
 }
 
-export class SupabaseChecklistService implements ChecklistService {
+export class SupabaseChecklistService
+  extends SupabaseDomainService
+  implements ChecklistService
+{
+  constructor(dependencies?: SupabaseServiceDependencies) {
+    super(dependencies);
+  }
   async listByProject(
     ctx: ServiceContext,
     projectId: string,
