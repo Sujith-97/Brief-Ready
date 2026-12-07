@@ -297,57 +297,55 @@ flowchart LR
 ### Milestone P4.3: Analysis Run Lifecycle & Idempotency
 
 - **Estimated Complexity:** High
+- **Status (`P4.3` Complete — `2026-12-07`):** Implemented `SupabaseAnalysisRunService` (`src/services/analysis-run.service.ts`), `selectedSourcesAnalysisRequestSchema` (`sourceIds` selection), canonical source hashing without `contentHash`, active-lease idempotency replay handling, multi-source lease heartbeats, fenced completion/failure wrappers, and `POST /api/analysis` entrypoint (`src/app/api/analysis/route.ts`) without calling Gemini yet (`P4.4`). Verified cleanly via `npm run verify`, `npm run build`, and mocked unit/API integration tests (with live DB RPC verification of `000008` already completed prior to Phase 4).
 
 1. **Objective:**
    Implement the transactional claim, input normalization, deterministic request hashing, idempotent replay, lease renewal, and failure-compensation wrapper around `POST /api/analysis` prior to plugging in full AI calls.
 
-2. **Files likely to change:**
+2. **Files changed:**
    - `src/app/api/analysis/route.ts`
-   - `src/services/ai/*` (or a coordinated analysis-run orchestration module)
-   - `src/services/types.ts`
+   - `src/services/analysis-run.service.ts`, `src/services/types.ts`, `src/services/index.ts`
    - `src/lib/validation/ai-analysis.ts`
-   - `src/lib/api/handler.ts` / `src/lib/api/response.ts`
+   - `src/types/domain.ts`
+   - `tests/unit/analysis-run-service.test.ts`, `tests/unit/contracts.test.ts`, `tests/integration/api-routes.test.ts`
 
 3. **Dependencies:**
    - `P4.1`, `P4.2`
 
 4. **Database operations:**
-   - Call `claim_analysis_run(p_project_id, p_idempotency_key, p_request_hash, p_reanalysis_mode, p_model_name, p_prompt_versions, p_sources, p_lease_seconds)`:
-     - Normalize single-source API payloads into `[{ sourceTempKey: "src-1", sourceType, sourceLabel, sourceText }]`.
-     - Compute canonical sorted JSON SHA-256 `p_request_hash` covering `projectId`, `reanalysisMode`, and normalized `sources`.
-     - Receive `{ replayed, runId, projectId, status, reanalysisMode, attemptNumber, claimToken, leaseExpiresAt, projectName, projectSummary, sources, analysisSummary?, resultSummary? }`.
-   - Call `renew_analysis_run_lease(p_run_id, p_claim_token, p_attempt_number, p_extend_seconds)` helper wrapper to extend lease cleanly when work spans multiple steps.
-   - Call `fail_analysis_run(p_run_id, p_claim_token, p_attempt_number, p_error_code, p_error_message)` on any error after claim and before `complete_analysis_run_persistence`, restoring `'analyzing' -> 'draft'` when no prior `completed` runs exist.
+   - Call `claim_analysis_run(p_project_id, p_idempotency_key, p_request_hash, p_reanalysis_mode, p_model_name, p_prompt_versions, p_sources, p_lease_seconds)` (default `150s` clamped `30..1800`):
+     - Support single inline source, multi-source inline array (`1..10`), and saved `sourceIds` selection (pre-verified for `(projectId, ownerId)` scope, limits, and case-colliding labels via `project_sources` `SELECT`).
+     - Compute canonical sorted JSON SHA-256 `p_request_hash` covering `projectId`, `reanalysisMode`, and outer-trimmed `sources` (omitting `contentHash`).
+     - Handle newly claimed runs (`replayed: false`), completed replays (`replayed: true`), and active-lease `[CONFLICT]` exceptions from `000008` by reading the RLS-scoped `analysis_runs` + `analysis_run_sources` row cleanly (returning `outcome: "already_running"` without leaking `claimToken`).
+   - Call `renew_analysis_run_lease(p_run_id, p_claim_token, p_attempt_number, p_extend_seconds)` via `createProcessingHeartbeat()` both between stages and inside multi-source processing loops whenever remaining lease falls within `45s` (`270s` hard execution wall-clock limit).
+   - Provide fenced `completeRun()` (`complete_analysis_run_persistence`) and sanitized `failRun()` (`fail_analysis_run`, resetting `'analyzing' -> 'draft'` when no completed run exists).
 
 5. **API contracts:**
    - Require `Idempotency-Key` header via `parseRequiredIdempotencyKeyHeader`.
-   - Support both single-source and multi-source shapes accepted by `runAnalysisPayloadSchema`.
-   - On `replayed === true`, emit `apiSuccess(payload, 200, requestId, { replayed: true })`.
-   - On `claim_analysis_run` `[CONFLICT]` (idempotency hash mismatch, active unexpired lease, archived project), return `409 CONFLICT`; on missing/unowned project, return `404 NOT_FOUND`.
+   - Support single-source, multi-source inline, and saved `sourceIds` payloads accepted by `runAnalysisPayloadSchema`.
+   - Return `201 Created` (`outcome: "claimed"`, `meta.replayed: false`) for new/reclaimed claims, `200 OK` (`outcome: "already_running"` or `"completed"`, `meta.replayed: true`) for replays without exposing internal `claimToken`, and `409 CONFLICT` on idempotency hash mismatch, archived project, or stale fence.
 
 6. **Acceptance criteria:**
-   - Identical `Idempotency-Key` + identical normalized payload returns `meta.replayed = true` without invoking AI or duplicating `analysis_runs` / `project_sources`.
+   - Identical `Idempotency-Key` + identical normalized payload returns `meta.replayed = true` (`already_running` or `completed`) without invoking AI or starting a duplicate worker / duplicating `analysis_runs`.
    - Identical `Idempotency-Key` + different payload returns `409 CONFLICT`.
-   - Concurrent overlapping requests while `lease_expires_at > now()` return `409 CONFLICT`.
    - Expired lease on `'running'` or `'failed'` attempt is cleanly reclaimed with incremented `attemptNumber` and fresh `claimToken`.
-   - Simulated post-claim failure reliably marks run `failed` via `fail_analysis_run` using the active `claimToken` and `attemptNumber`.
+   - Simulated post-claim failure reliably marks run `failed` via `fail_analysis_run` with sanitized message using active `claimToken` and `attemptNumber`, while stale workers fail fenced (`409` or `markedFailed: false`).
 
 7. **Unit tests:**
-   - Single-source -> multi-source canonical normalization + deterministic SHA-256 `requestHash` invariance tests (whitespace/field-order rules).
-   - `fail_analysis_run` compensation path test on thrown errors; fence-error handling test when claim token expires.
+   - Dedicated `tests/unit/analysis-run-service.test.ts` testing canonical normalization, SHA-256 `requestHash`, concurrent identical vs distinct keys, multi-source lease heartbeats, hard execution limit, stale-token fencing across renew/complete/fail, secret sanitization, cross-project `sourceIds`, case-colliding labels, DB outage (`503`), and zero `service_role`/direct table mutations (mocked RPC client).
 
 8. **Integration tests:**
-   - Live `ubgompdlvsubvhatafao` verification of fresh claim, active-lease conflict (`409`), hash-mismatch conflict (`409`), `fail_analysis_run` state reset (`analyzing -> draft`), and `renew_analysis_run_lease` extension.
+   - Mocked route integration tests in `tests/integration/api-routes.test.ts` and `tests/unit/analysis-run-service.test.ts` verifying `201` claim, `200` `already_running`, `200` `completed`, `400`, `401`, `404`, `409`, `413`, and `503` envelopes with `x-request-id`. Live `ubgompdlvsubvhatafao` concurrent/lease race execution remains scheduled cleanly in `P4.11`.
 
 9. **Security tests:**
-   - Cross-user `projectId` claim returns `404 NOT_FOUND`.
-   - Forged `claimToken` / wrong `attemptNumber` on `renew_analysis_run_lease` or `fail_analysis_run` raises `[CONFLICT]` and mutates zero rows.
+   - Cross-user `projectId` / `sourceIds` and cross-project `sourceIds` return `404 NOT_FOUND` before claiming; HTTP responses omit internal `claimToken`; zero `createSupabaseAdminClient()` usage; failure logs scrub API keys, JWTs, and raw brief text.
 
-10. **Risks:**
-    - Canonical JSON serialization instability (e.g., object key order differences between requests) could trigger false `409` idempotency hash mismatches; enforce deterministic canonical serialization before SHA-256.
+10. **Risks & Observed DB Gaps:**
+    - Canonical JSON serialization instability is eliminated via deterministic key ordering before SHA-256.
+    - Note for future optional DB optimization (no migration required now): deployed `000008` `claim_analysis_run()` raises `[CONFLICT]` on an active valid lease rather than returning `{ replayed: true, status: "running" }` directly in one RPC, requiring one RLS `SELECT` read-back in `resolveExistingActiveRun()`, and `claim_analysis_run()` direct-RPC whitespace/contentHash hardening remains queued separately as documented in the Migration `000009` review.
 
 11. **Definition of done:**
-    - `claim_analysis_run`, `renew_analysis_run_lease`, and `fail_analysis_run` lifecycle verified via unit and live integration tests with zero stale `'running'` locks left behind on failure.
+    - **Completed (`P4.3`):** Service, `POST /api/analysis` route, validation, concurrency/fencing tests, API docs, `npm run verify`, `npm run build`, and `git diff --check` all pass cleanly.
 
 ---
 

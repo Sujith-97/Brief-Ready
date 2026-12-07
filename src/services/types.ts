@@ -3,6 +3,8 @@ import type {
   AiAnalysisStructuredOutput,
   AiExtractedRequirement,
   AiMissingDecision,
+  AnalysisRunLifecycleResponseData,
+  AnalysisRunSource,
   ChecklistTask,
   ClarificationQuestion,
   ClarificationResponse,
@@ -12,7 +14,9 @@ import type {
   ProjectDetailResult,
   ProjectListResult,
   ProjectSource,
+  PublicAnalysisRunState,
   ReadinessAssessment,
+  ReanalysisMode,
   Requirement,
   RequirementBrief,
   SourceType,
@@ -25,6 +29,7 @@ import type {
   ProjectQueryInput,
   RequirementApprovalActionInput,
   ReviewClarificationResponseInput,
+  RunAnalysisPayload,
   SubmitClarificationResponseInput,
   UpdateBriefSectionInput,
   UpdateChecklistTaskInput,
@@ -145,6 +150,149 @@ export interface ChecklistService {
     ctx: ServiceContext,
     input: UpdateChecklistTaskInput,
   ): Promise<ChecklistTask>;
+}
+
+export interface ClaimAnalysisRunInput {
+  idempotencyKey: string;
+  payload: RunAnalysisPayload;
+  modelName?: string;
+  promptVersions?: Record<string, string>;
+  leaseSeconds?: number;
+  hardExecutionLimitMs?: number;
+  renewThresholdMs?: number;
+  nowMs?: number;
+}
+
+export interface ClaimedAnalysisRunHandle {
+  runId: string;
+  projectId: string;
+  status: "running";
+  reanalysisMode: ReanalysisMode;
+  attemptNumber: number;
+  claimToken: string;
+  leaseExpiresAt: string;
+  projectName: string;
+  projectSummary: string;
+  sources: AnalysisRunSource[];
+  startedAtMs: number;
+  hardExecutionLimitMs: number;
+  renewThresholdMs: number;
+}
+
+export type ClaimAnalysisRunResult =
+  | {
+      outcome: "claimed";
+      replayed: false;
+      run: ClaimedAnalysisRunHandle;
+    }
+  | {
+      outcome: "already_running";
+      replayed: true;
+      run: PublicAnalysisRunState;
+    }
+  | {
+      outcome: "completed";
+      replayed: true;
+      run: PublicAnalysisRunState;
+    };
+
+export interface AnalysisLeaseTarget {
+  runId: string;
+  claimToken: string;
+  attemptNumber: number;
+}
+
+export interface RenewAnalysisLeaseOptions {
+  extendSeconds?: number;
+}
+
+export interface EnsureLeaseOptions {
+  extendSeconds?: number;
+  forceRenew?: boolean;
+  nowMs?: number | (() => number);
+}
+
+export interface CompleteAnalysisRunInput {
+  runId: string;
+  claimToken: string;
+  attemptNumber: number;
+  analysisSummary: string;
+  requirements?: unknown[];
+  missingDecisions?: unknown[];
+  clarificationQuestions?: unknown[];
+  nowMs?: number;
+  leaseExpiresAt?: string;
+  startedAtMs?: number;
+  hardExecutionLimitMs?: number;
+}
+
+export interface CompleteAnalysisRunResult {
+  analysisRun: {
+    id: string;
+    projectId: string;
+    status: "completed";
+    attemptNumber: number;
+    reanalysisMode: ReanalysisMode;
+    analysisSummary: string;
+    resultSummary: NonNullable<PublicAnalysisRunState["resultSummary"]>;
+    completedAt: string;
+  };
+  persisted: {
+    requirementIds: string[];
+    missingInfoIds: string[];
+    clarificationQuestionIds: string[];
+    supersededRequirementIds: string[];
+  };
+  tempKeyMap: {
+    requirements: Record<string, string>;
+    missingDecisions: Record<string, string>;
+  };
+}
+
+export interface FailAnalysisRunInput {
+  runId: string;
+  claimToken: string;
+  attemptNumber: number;
+  errorCode: string;
+  errorMessage: string;
+}
+
+export interface FailAnalysisRunResult {
+  runId: string;
+  markedFailed: boolean;
+}
+
+export interface AnalysisRunService {
+  claimRun(
+    ctx: ServiceContext,
+    input: ClaimAnalysisRunInput,
+  ): Promise<ClaimAnalysisRunResult>;
+  renewLease(
+    ctx: ServiceContext,
+    target: AnalysisLeaseTarget,
+    options?: RenewAnalysisLeaseOptions,
+  ): Promise<string>;
+  ensureLeaseActiveAndRenewIfNeeded(
+    ctx: ServiceContext,
+    handle: ClaimedAnalysisRunHandle,
+    options?: EnsureLeaseOptions,
+  ): Promise<ClaimedAnalysisRunHandle>;
+  createProcessingHeartbeat(
+    ctx: ServiceContext,
+    handle: ClaimedAnalysisRunHandle,
+    options?: Omit<EnsureLeaseOptions, "forceRenew">,
+  ): () => Promise<ClaimedAnalysisRunHandle>;
+  completeRun(
+    ctx: ServiceContext,
+    input: CompleteAnalysisRunInput,
+  ): Promise<CompleteAnalysisRunResult>;
+  failRun(
+    ctx: ServiceContext,
+    input: FailAnalysisRunInput,
+  ): Promise<FailAnalysisRunResult>;
+  toPublicRunResponse(
+    result: ClaimAnalysisRunResult,
+  ): AnalysisRunLifecycleResponseData;
 }
 
 export interface ReadinessService {

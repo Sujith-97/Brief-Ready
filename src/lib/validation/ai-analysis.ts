@@ -95,9 +95,38 @@ export const multiSourceAnalysisRequestSchema = z
     }
   });
 
+export const selectedSourcesAnalysisRequestSchema = z
+  .object({
+    projectId: uuidSchema,
+    sourceIds: z
+      .array(uuidSchema)
+      .min(1, "Select at least one project source.")
+      .max(
+        MAX_ANALYSIS_SOURCES,
+        `At most ${MAX_ANALYSIS_SOURCES} sources may be submitted per analysis run.`,
+      ),
+    reanalysisMode: reanalysisModeSchema.default("append"),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const seenIds = new Set<string>();
+    value.sourceIds.forEach((sourceId, index) => {
+      if (seenIds.has(sourceId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["sourceIds", index],
+          message: `Duplicate sourceId "${sourceId}". Each selected source may appear only once.`,
+        });
+      } else {
+        seenIds.add(sourceId);
+      }
+    });
+  });
+
 export const runAnalysisPayloadSchema = z.union([
   runAnalysisRequestSchema.strict(),
   multiSourceAnalysisRequestSchema,
+  selectedSourcesAnalysisRequestSchema,
 ]);
 
 export const aiSourceEvidenceSchema = z.object({
@@ -184,5 +213,8 @@ export type AnalysisSourceInput = z.infer<typeof analysisSourceInputSchema>;
 export type RunAnalysisRequest = z.infer<typeof runAnalysisRequestSchema>;
 export type MultiSourceAnalysisRequest = z.infer<
   typeof multiSourceAnalysisRequestSchema
+>;
+export type SelectedSourcesAnalysisRequest = z.infer<
+  typeof selectedSourcesAnalysisRequestSchema
 >;
 export type RunAnalysisPayload = z.infer<typeof runAnalysisPayloadSchema>;

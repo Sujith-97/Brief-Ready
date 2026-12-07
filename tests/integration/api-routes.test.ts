@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { beforeEach } from "vitest";
 import { apiUnauthorized } from "@/lib/api/response";
 import { POST as runAnalysis } from "@/app/api/analysis/route";
 import { POST as generateBrief } from "@/app/api/brief/route";
@@ -84,21 +85,6 @@ describe("starter API route handlers", () => {
 
   it("returns explicit 501 NOT_IMPLEMENTED for remaining unimplemented endpoints", async () => {
     const cases: Array<() => Promise<Response>> = [
-      () =>
-        runAnalysis(
-          new Request("http://localhost/api/analysis", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Idempotency-Key": "test-idem-key-001",
-            },
-            body: JSON.stringify({
-              projectId: VALID_UUID,
-              sourceText:
-                "Client requires single-tenant onboarding with role-based permissions.",
-            }),
-          }),
-        ),
       () =>
         approveRequirement(
           new Request("http://localhost/api/requirements", {
@@ -194,12 +180,66 @@ describe("starter API route handlers", () => {
     expect(res.headers.get("x-request-id")).toBe("req-analysis-missing-key");
   });
 
-  it("accepts valid multi-source analysis requests up to stub execution", async () => {
+  it("claims valid multi-source analysis requests via claim_analysis_run RPC without running Gemini", async () => {
+    const runId = "77777777-7777-4777-8777-111111111111";
+    const claimToken = "88888888-8888-4888-8888-111111111111";
+    const capturedRpc: Array<{ fn: string; params: Record<string, unknown> }> = [];
+
+    mockRequireAuthenticatedUser.mockResolvedValue({
+      ok: true,
+      user: { id: "user-123" },
+      supabase: {
+        async rpc(fn: string, params: Record<string, unknown>) {
+          capturedRpc.push({ fn, params });
+          return {
+            data: {
+              replayed: false,
+              runId,
+              projectId: VALID_UUID,
+              status: "running",
+              reanalysisMode: "supersede_pending",
+              attemptNumber: 1,
+              claimToken,
+              leaseExpiresAt: "2026-12-07T16:05:00.000Z",
+              projectName: "Alpha Portal",
+              projectSummary: "Portal scope",
+              sources: [
+                {
+                  id: "99999999-9999-4999-8999-111111111111",
+                  analysisRunId: runId,
+                  projectSourceId: "aaaaaaaa-aaaa-4aaa-8aaa-111111111111",
+                  sourceTempKey: "src-1",
+                  sourceLabel: "Product Brief",
+                  sourceType: "document",
+                  characterCount: 69,
+                  orderIndex: 0,
+                  createdAt: "2026-12-07T16:00:00.000Z",
+                },
+                {
+                  id: "99999999-9999-4999-8999-222222222222",
+                  analysisRunId: runId,
+                  projectSourceId: "aaaaaaaa-aaaa-4aaa-8aaa-222222222222",
+                  sourceTempKey: "src-2",
+                  sourceLabel: "Client Clarification Email",
+                  sourceType: "email",
+                  characterCount: 66,
+                  orderIndex: 1,
+                  createdAt: "2026-12-07T16:00:00.000Z",
+                },
+              ],
+            },
+            error: null,
+          };
+        },
+      } as unknown as AppSupabaseClient,
+    });
+
     const req = new Request("http://localhost/api/analysis", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Idempotency-Key": "multi-source-key-001",
+        "x-request-id": "req-multi-claim",
       },
       body: JSON.stringify({
         projectId: VALID_UUID,
@@ -224,9 +264,77 @@ describe("starter API route handlers", () => {
     });
 
     const res = await runAnalysis(req);
-    const body = (await res.json()) as { ok: boolean; error: { code: string } };
-    expect(res.status).toBe(501);
-    expect(body.error.code).toBe("NOT_IMPLEMENTED");
+    const body = (await res.json()) as {
+      ok: boolean;
+      data: {
+        outcome: string;
+        run: Record<string, unknown> & {
+          runId: string;
+          status: string;
+          reanalysisMode: string;
+          sources: unknown[];
+        };
+      };
+      meta: { requestId?: string; replayed?: boolean };
+    };
+    expect(res.status).toBe(201);
+    expect(body.ok).toBe(true);
+    expect(body.data.outcome).toBe("claimed");
+    expect(body.data.run.runId).toBe(runId);
+    expect(body.data.run.status).toBe("running");
+    expect(body.data.run.reanalysisMode).toBe("supersede_pending");
+    expect(body.data.run.sources).toHaveLength(2);
+    expect("claimToken" in body.data.run).toBe(false);
+    expect(body.meta.replayed).toBe(false);
+    expect(body.meta.requestId).toBe("req-multi-claim");
+    expect(capturedRpc).toHaveLength(1);
+    expect(capturedRpc[0]?.fn).toBe("claim_analysis_run");
+  });
+
+  it("propagates safe DB unavailability errors on POST /api/analysis without exposing internal SQL details", async () => {
+    mockRequireAuthenticatedUser.mockResolvedValue({
+      ok: true,
+      user: { id: "user-123" },
+      supabase: {
+        async rpc() {
+          return {
+            data: null,
+            error: {
+              code: "57P01",
+              message: 'relation "public.analysis_runs" terminating connection',
+            },
+          };
+        },
+      } as unknown as AppSupabaseClient,
+    });
+
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await runAnalysis(
+        new Request("http://localhost/api/analysis", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "outage-key-001",
+          },
+          body: JSON.stringify({
+            projectId: VALID_UUID,
+            sourceText:
+              "Client requires single-tenant onboarding with role-based permissions.",
+          }),
+        }),
+      );
+      const body = (await res.json()) as {
+        ok: boolean;
+        error: { code: string; message: string };
+      };
+      expect(res.status).toBe(503);
+      expect(body.ok).toBe(false);
+      expect(body.error.code).toBe("SERVICE_UNAVAILABLE");
+      expect(body.error.message).not.toContain("analysis_runs");
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 
   it("rejects request JSON bodies larger than 256 KiB with 413 PAYLOAD_TOO_LARGE", async () => {

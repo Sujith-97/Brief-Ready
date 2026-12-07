@@ -7,7 +7,7 @@ import {
 import { apiSuccess } from "@/lib/api/response";
 import { requireAuthenticatedUser } from "@/lib/auth/session";
 import { runAnalysisPayloadSchema } from "@/lib/validation";
-import { requirementExtractionService } from "@/services";
+import { analysisRunService, createServiceContext } from "@/services";
 
 export async function POST(request: Request) {
   const requestId = resolveRequestId(request);
@@ -29,34 +29,20 @@ export async function POST(request: Request) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const payload = bodyResult.data;
-    const primarySource =
-      "sources" in payload
-        ? payload.sources[0]!
-        : {
-            sourceLabel: payload.sourceLabel,
-            sourceType: payload.sourceType,
-            sourceText: payload.sourceText,
-          };
-
-    const analysis = await requirementExtractionService.extract({
-      projectId: payload.projectId,
-      projectName: "Project Analysis",
-      sourceLabel: primarySource.sourceLabel,
-      sourceType: primarySource.sourceType,
-      sourceText: primarySource.sourceText,
-    });
-
-    return apiSuccess(
+    const claimResult = await analysisRunService.claimRun(
+      createServiceContext(auth, requestId),
       {
-        analysis,
-        triggeredBy: auth.user.id,
         idempotencyKey: idempotencyResult.idempotencyKey,
-        reanalysisMode: payload.reanalysisMode,
+        payload: bodyResult.data,
       },
-      200,
-      requestId,
     );
+
+    const responseData = analysisRunService.toPublicRunResponse(claimResult);
+    const status = claimResult.replayed ? 200 : 201;
+
+    return apiSuccess(responseData, status, requestId, {
+      replayed: claimResult.replayed,
+    });
   } catch (error) {
     return handleRouteError(error, requestId);
   }

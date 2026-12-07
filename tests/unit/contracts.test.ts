@@ -46,6 +46,7 @@ import {
   reviewClarificationResponseInputSchema,
   runAnalysisPayloadSchema,
   runAnalysisRequestSchema,
+  selectedSourcesAnalysisRequestSchema,
   sourceEvidenceSchema,
 } from "@/lib/validation";
 import {
@@ -367,12 +368,37 @@ describe("shared contracts and domain invariants", () => {
       }).success,
     ).toBe(false);
 
-    // Rejects ambiguous payload mixing sourceText and sources
+    // Rejects ambiguous payload mixing sourceText and sources or sourceIds
     expect(
       runAnalysisPayloadSchema.safeParse({
         projectId,
         sourceText: "Client wants OAuth login with audit history.",
         sources: [validSources[0]!],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      runAnalysisPayloadSchema.safeParse({
+        projectId,
+        sourceText: "Client wants OAuth login with audit history.",
+        sourceIds: ["22222222-2222-4222-8222-222222222222"],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      selectedSourcesAnalysisRequestSchema.safeParse({
+        projectId,
+        sourceIds: ["22222222-2222-4222-8222-222222222222"],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      selectedSourcesAnalysisRequestSchema.safeParse({
+        projectId,
+        sourceIds: [
+          "22222222-2222-4222-8222-222222222222",
+          "22222222-2222-4222-8222-222222222222",
+        ],
       }).success,
     ).toBe(false);
 

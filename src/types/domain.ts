@@ -320,13 +320,37 @@ export interface AnalysisRunResultSummary {
   projectId: string;
   reanalysisMode: ReanalysisMode;
   status: AnalysisRunStatus;
-  replayed: boolean;
+  replayed?: boolean;
   confirmedCount: number;
   unclearCount: number;
   missingInfoCount: number;
   clarificationQuestionCount: number;
   supersededCount: number;
   duplicateCandidateCount: number;
+}
+
+export interface PublicAnalysisRunState {
+  runId: string;
+  projectId: string;
+  status: AnalysisRunStatus;
+  reanalysisMode: ReanalysisMode;
+  attemptNumber: number;
+  leaseExpiresAt: string | null;
+  projectName: string;
+  projectSummary: string;
+  sources: AnalysisRunSource[];
+  analysisSummary?: string | null;
+  resultSummary?: AnalysisRunResultSummary | null;
+}
+
+export type AnalysisRunLifecycleOutcome =
+  | "claimed"
+  | "already_running"
+  | "completed";
+
+export interface AnalysisRunLifecycleResponseData {
+  outcome: AnalysisRunLifecycleOutcome;
+  run: PublicAnalysisRunState;
 }
 
 export interface ProjectWorkflowProgress {
