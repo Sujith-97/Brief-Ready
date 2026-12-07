@@ -1,39 +1,42 @@
 import "server-only";
 
+import { z } from "zod";
 import {
+  AppError,
   ConflictAppError,
   NotFoundAppError,
   UnprocessableAppError,
 } from "@/lib/api/errors";
 import {
-  checkProjectSourceLimits,
   createProjectInputSchema,
   createProjectSourceInputSchema,
+  normalizeSourceLabel,
+  normalizeSourceText,
+  normalizeStandaloneProjectSourceInput,
   projectQuerySchema,
   updateProjectInputSchema,
   updateProjectSourceInputSchema,
+  uuidSchema,
   type CreateProjectInput,
   type CreateProjectSourceInput,
   type ProjectQueryInput,
   type UpdateProjectInput,
   type UpdateProjectSourceInput,
 } from "@/lib/validation";
-import type {
-  Database,
-  Project,
-  ProjectDetailResult,
-  ProjectListResult,
-  ProjectSource,
+import {
+  SOURCE_TYPES,
+  type CreateProjectSourceResult,
+  type Database,
+  type Project,
+  type ProjectDetailResult,
+  type ProjectListResult,
+  type ProjectSource,
 } from "@/types";
 import {
   SupabaseDomainService,
   type SupabaseServiceDependencies,
 } from "./supabase-service";
-import {
-  NotImplementedServiceError,
-  type ProjectService,
-  type ServiceContext,
-} from "./types";
+import type { ProjectService, ServiceContext } from "./types";
 
 type ProjectRow = Database["public"]["Tables"]["projects"]["Row"];
 type ProjectListRow = Omit<ProjectRow, "raw_input_text">;
@@ -87,6 +90,56 @@ function mapProjectSourceRow(row: ProjectSourceRow): ProjectSource {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+const projectSourceRpcPayloadSchema = z.object({
+  id: uuidSchema,
+  projectId: uuidSchema,
+  sourceType: z.enum(SOURCE_TYPES),
+  sourceLabel: z.string(),
+  contentHash: z.string().min(1),
+  rawText: z.string(),
+  charCount: z.number().int().nonnegative(),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+
+const createProjectSourceRpcResponseSchema = z.object({
+  replayed: z.boolean(),
+  source: projectSourceRpcPayloadSchema,
+});
+
+const projectSourceRowSchema = z.object({
+  id: uuidSchema,
+  project_id: uuidSchema,
+  owner_id: uuidSchema,
+  source_type: z.enum(SOURCE_TYPES),
+  source_label: z.string(),
+  content_hash: z.string().min(1),
+  raw_text: z.string(),
+  char_count: z.number().int().nonnegative(),
+  created_at: z.string().min(1),
+  updated_at: z.string().min(1),
+});
+
+function buildUnexpectedRpcResponseError(
+  operation: string,
+  rpcName: string,
+  requestId?: string,
+): AppError {
+  console.error("[BriefReady RPC Error]", {
+    requestId,
+    operation,
+    message: `Unexpected response shape returned by ${rpcName}.`,
+  });
+
+  return new AppError({
+    code: "INTERNAL_ERROR",
+    message: `Failed to process ${operation} response.`,
+    status: 500,
+    exposeMessage: false,
+    exposeDetails: false,
+  });
 }
 
 export class SupabaseProjectService
@@ -363,30 +416,43 @@ export class SupabaseProjectService
   async createProjectSource(
     ctx: ServiceContext,
     input: CreateProjectSourceInput,
-  ): Promise<ProjectSource> {
+  ): Promise<CreateProjectSourceResult> {
     const parsed = createProjectSourceInputSchema.parse(input);
-    const project = await this.getProjectById(ctx, parsed.projectId);
-    if (!project) {
-      throw new NotFoundAppError("Project not found.");
+    const normalized = normalizeStandaloneProjectSourceInput({
+      projectId: parsed.projectId,
+      sourceType: parsed.sourceType,
+      sourceLabel: parsed.sourceLabel,
+      rawText: parsed.rawText,
+    });
+    const { supabase, requestId } = this.getAuthenticatedContext(ctx);
+
+    const { data, error } = await supabase.rpc("create_project_source", {
+      p_project_id: normalized.projectId,
+      p_source_type: normalized.sourceType,
+      p_source_label: normalized.sourceLabel,
+      p_raw_text: normalized.rawText,
+    });
+
+    if (error) {
+      this.handleDatabaseError(error, "create project source", requestId);
     }
 
-    if (project.status === "archived") {
-      throw new ConflictAppError(
-        "Archived projects cannot add new client instruction sources.",
+    const parsedRpc = createProjectSourceRpcResponseSchema.safeParse(data);
+    if (
+      !parsedRpc.success ||
+      parsedRpc.data.source.projectId !== normalized.projectId
+    ) {
+      throw buildUnexpectedRpcResponseError(
+        "create project source",
+        "create_project_source",
+        requestId,
       );
     }
 
-    const existingSources = await this.listProjectSources(ctx, parsed.projectId);
-    const limitCheck = checkProjectSourceLimits(existingSources, parsed.rawText);
-    if (!limitCheck.ok) {
-      throw new UnprocessableAppError(limitCheck.reason);
-    }
-
-    throw new NotImplementedServiceError(
-      "Standalone client instruction source creation",
-      "project_sources",
-      "Add reviewed SECURITY DEFINER RPC (migration 000009) for create_project_source; public.project_sources currently grants SELECT only to authenticated and writes only via claim_analysis_run().",
-    );
+    return {
+      replayed: parsedRpc.data.replayed,
+      source: parsedRpc.data.source,
+    };
   }
 
   async updateProjectSource(
@@ -394,40 +460,67 @@ export class SupabaseProjectService
     input: UpdateProjectSourceInput,
   ): Promise<ProjectSource> {
     const parsed = updateProjectSourceInputSchema.parse(input);
-    const project = await this.getProjectById(ctx, parsed.projectId);
-    if (!project) {
-      throw new NotFoundAppError("Project not found.");
-    }
+    const { userId, supabase, requestId } = this.getAuthenticatedContext(ctx);
 
-    if (project.status === "archived") {
-      throw new ConflictAppError(
-        "Archived projects cannot modify client instruction sources.",
-      );
-    }
+    const { data: existingSource, error: lookupError } = await supabase
+      .from("project_sources")
+      .select("id, project_id, owner_id")
+      .eq("id", parsed.sourceId)
+      .eq("project_id", parsed.projectId)
+      .eq("owner_id", userId)
+      .maybeSingle();
 
-    const existingSources = await this.listProjectSources(ctx, parsed.projectId);
-    const targetSource = existingSources.find(
-      (source) => source.id === parsed.sourceId,
+    const scopedSource = this.unwrapNullableResult(
+      {
+        data: existingSource,
+        error: lookupError,
+      },
+      "verify project source ownership",
+      requestId,
     );
-    if (!targetSource) {
+
+    if (!scopedSource) {
       throw new NotFoundAppError("Project source not found.");
     }
 
-    const nextText = parsed.rawText ?? targetSource.rawText;
-    const limitCheck = checkProjectSourceLimits(
-      existingSources,
-      nextText,
-      targetSource.id,
-    );
-    if (!limitCheck.ok) {
-      throw new UnprocessableAppError(limitCheck.reason);
+    this.assertOwnership(scopedSource.owner_id, ctx);
+    if (scopedSource.project_id !== parsed.projectId) {
+      throw new NotFoundAppError("Project source not found.");
     }
 
-    throw new NotImplementedServiceError(
-      "Standalone client instruction source update",
-      "project_sources",
-      "Add reviewed SECURITY DEFINER RPC (migration 000009) for update_project_source (blocking edits once referenced by analysis_run_sources or requirement_evidence).",
+    const rpcArgs: Database["public"]["Functions"]["update_project_source"]["Args"] = {
+      p_source_id: parsed.sourceId,
+      ...(parsed.sourceType !== undefined
+        ? { p_source_type: parsed.sourceType }
+        : {}),
+      ...(parsed.sourceLabel !== undefined
+        ? { p_source_label: normalizeSourceLabel(parsed.sourceLabel) }
+        : {}),
+      ...(parsed.rawText !== undefined
+        ? { p_raw_text: normalizeSourceText(parsed.rawText) }
+        : {}),
+    };
+
+    const { data, error } = await supabase.rpc(
+      "update_project_source",
+      rpcArgs,
     );
+
+    if (error) {
+      this.handleDatabaseError(error, "update project source", requestId);
+    }
+
+    const parsedRow = projectSourceRowSchema.safeParse(data);
+    if (!parsedRow.success || parsedRow.data.project_id !== parsed.projectId) {
+      throw buildUnexpectedRpcResponseError(
+        "update project source",
+        "update_project_source",
+        requestId,
+      );
+    }
+
+    this.assertOwnership(parsedRow.data.owner_id, ctx);
+    return mapProjectSourceRow(parsedRow.data);
   }
 }
 

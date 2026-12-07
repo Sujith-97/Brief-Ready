@@ -7,9 +7,14 @@ import {
   POST as createClarification,
 } from "@/app/api/clarifications/route";
 import { GET as listProjects, POST as createProject } from "@/app/api/projects/route";
+import {
+  PATCH as patchProjectSource,
+  POST as createProjectSourceRoute,
+} from "@/app/api/projects/[projectId]/sources/route";
 import { GET as getReadiness } from "@/app/api/readiness/route";
 import { GET as listRequirements, PATCH as approveRequirement } from "@/app/api/requirements/route";
 import { POST as createTask } from "@/app/api/tasks/route";
+import type { AppSupabaseClient } from "@/lib/supabase/server";
 
 const mockRequireAuthenticatedUser = vi.fn();
 
@@ -289,5 +294,289 @@ describe("starter API route handlers", () => {
     expect(body.error.details?.issues?.[0]?.path).toBe(
       "evidenceTargetRequirementIds",
     );
+  });
+});
+
+describe("project source write API routes (POST & PATCH RPC integration)", () => {
+  const USER_ID = "aaaa1111-1111-4111-8111-111111111111";
+  const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+  const OTHER_PROJECT_ID = "11111111-1111-4111-8111-222222222222";
+  const SOURCE_ID = "33333333-3333-4333-8333-111111111111";
+
+  it("handles 201 create, 200 replay with meta.replayed, 200 partial PATCH, 400/404/409/503/500 errors safely", async () => {
+    let nextRpcResponse: { data: unknown; error: unknown } = {
+      data: null,
+      error: null,
+    };
+    let scopedLookupRow: { id: string; project_id: string; owner_id: string } | null =
+      {
+        id: SOURCE_ID,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+      };
+    const recordedRpcs: Array<{ fn: string; params: Record<string, unknown> }> = [];
+
+    const mockSupabase = {
+      async rpc(fn: string, params: Record<string, unknown>) {
+        recordedRpcs.push({ fn, params });
+        return nextRpcResponse;
+      },
+      from() {
+        const chain = {
+          select() {
+            return chain;
+          },
+          eq() {
+            return chain;
+          },
+          async maybeSingle() {
+            return { data: scopedLookupRow, error: null };
+          },
+        };
+        return chain;
+      },
+    } as unknown as AppSupabaseClient;
+
+    mockRequireAuthenticatedUser.mockResolvedValue({
+      ok: true,
+      user: { id: USER_ID },
+      supabase: mockSupabase,
+    });
+
+    // 1. Newly created source -> HTTP 201 + meta.replayed = false
+    nextRpcResponse = {
+      data: {
+        replayed: false,
+        source: {
+          id: SOURCE_ID,
+          projectId: PROJECT_ID,
+          sourceType: "document",
+          sourceLabel: "PRD",
+          contentHash: "hash-prd",
+          rawText: "Users must confirm changes before publishing artifacts.",
+          charCount: 55,
+          createdAt: "2026-12-07T15:00:00.000Z",
+          updatedAt: "2026-12-07T15:00:00.000Z",
+        },
+      },
+      error: null,
+    };
+
+    const createRes = await createProjectSourceRoute(
+      new Request(`http://localhost/api/projects/${PROJECT_ID}/sources`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-request-id": "req-int-create",
+        },
+        body: JSON.stringify({
+          sourceType: "document",
+          sourceLabel: "  PRD  ",
+          rawText: "\r\nUsers must confirm changes before publishing artifacts.\t",
+        }),
+      }),
+      { params: Promise.resolve({ projectId: PROJECT_ID }) },
+    );
+    expect(createRes.status).toBe(201);
+    const createBody = (await createRes.json()) as {
+      ok: boolean;
+      data: { source: { id: string; sourceLabel: string } };
+      meta: { requestId?: string; replayed?: boolean };
+    };
+    expect(createBody.ok).toBe(true);
+    expect(createBody.data.source.id).toBe(SOURCE_ID);
+    expect(createBody.meta.replayed).toBe(false);
+    expect(createBody.meta.requestId).toBe("req-int-create");
+    expect(createRes.headers.get("x-request-id")).toBe("req-int-create");
+
+    // 2. Idempotent replay -> HTTP 200 + meta.replayed = true
+    nextRpcResponse = {
+      data: {
+        replayed: true,
+        source: {
+          id: SOURCE_ID,
+          projectId: PROJECT_ID,
+          sourceType: "document",
+          sourceLabel: "PRD",
+          contentHash: "hash-prd",
+          rawText: "Users must confirm changes before publishing artifacts.",
+          charCount: 55,
+          createdAt: "2026-12-07T15:00:00.000Z",
+          updatedAt: "2026-12-07T15:00:00.000Z",
+        },
+      },
+      error: null,
+    };
+
+    const replayRes = await createProjectSourceRoute(
+      new Request(`http://localhost/api/projects/${PROJECT_ID}/sources`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-request-id": "req-int-replay",
+        },
+        body: JSON.stringify({
+          sourceType: "document",
+          sourceLabel: "PRD",
+          rawText: "Users must confirm changes before publishing artifacts.",
+        }),
+      }),
+      { params: Promise.resolve({ projectId: PROJECT_ID }) },
+    );
+    expect(replayRes.status).toBe(200);
+    const replayBody = (await replayRes.json()) as {
+      ok: boolean;
+      data: { source: { id: string } };
+      meta: { requestId?: string; replayed?: boolean };
+    };
+    expect(replayBody.meta.replayed).toBe(true);
+    expect(replayBody.data.source.id).toBe(SOURCE_ID);
+
+    // 3. Empty PATCH -> 400 VALIDATION_ERROR without calling RPC
+    const emptyPatchRes = await patchProjectSource(
+      new Request(`http://localhost/api/projects/${PROJECT_ID}/sources`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceId: SOURCE_ID }),
+      }),
+      { params: Promise.resolve({ projectId: PROJECT_ID }) },
+    );
+    expect(emptyPatchRes.status).toBe(400);
+
+    // 4. Partial PATCH -> 200 OK passing only p_source_id and changed fields
+    nextRpcResponse = {
+      data: {
+        id: SOURCE_ID,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        source_type: "document",
+        source_label: "PRD Revised",
+        content_hash: "hash-prd",
+        raw_text: "Users must confirm changes before publishing artifacts.",
+        char_count: 55,
+        created_at: "2026-12-07T15:00:00.000Z",
+        updated_at: "2026-12-07T15:05:00.000Z",
+      },
+      error: null,
+    };
+
+    const patchRes = await patchProjectSource(
+      new Request(`http://localhost/api/projects/${PROJECT_ID}/sources`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-request-id": "req-int-patch",
+        },
+        body: JSON.stringify({
+          sourceId: SOURCE_ID,
+          sourceLabel: "  PRD Revised  ",
+        }),
+      }),
+      { params: Promise.resolve({ projectId: PROJECT_ID }) },
+    );
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as {
+      ok: boolean;
+      data: { source: { sourceLabel: string } };
+      meta: { requestId?: string };
+    };
+    expect(patchBody.data.source.sourceLabel).toBe("PRD Revised");
+    expect(patchBody.meta.requestId).toBe("req-int-patch");
+    expect(recordedRpcs[recordedRpcs.length - 1]).toEqual({
+      fn: "update_project_source",
+      params: {
+        p_source_id: SOURCE_ID,
+        p_source_label: "PRD Revised",
+      },
+    });
+
+    // 5. Provenance immutability conflict -> 409 CONFLICT
+    nextRpcResponse = {
+      data: null,
+      error: {
+        code: "P0001",
+        message:
+          "[CONFLICT] Sources already referenced by analysis runs or requirement evidence cannot be modified.",
+      },
+    };
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const immutableRes = await patchProjectSource(
+        new Request(`http://localhost/api/projects/${PROJECT_ID}/sources`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sourceId: SOURCE_ID,
+            sourceLabel: "Locked",
+          }),
+        }),
+        { params: Promise.resolve({ projectId: PROJECT_ID }) },
+      );
+      expect(immutableRes.status).toBe(409);
+
+      // 6. Cross-project sourceId lookup mismatch -> 404 NOT_FOUND
+      scopedLookupRow = null;
+      const crossProjectRes = await patchProjectSource(
+        new Request(`http://localhost/api/projects/${OTHER_PROJECT_ID}/sources`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sourceId: SOURCE_ID,
+            sourceLabel: "Cross-project attempt",
+          }),
+        }),
+        { params: Promise.resolve({ projectId: OTHER_PROJECT_ID }) },
+      );
+      expect(crossProjectRes.status).toBe(404);
+
+      // 7. Database outage -> 503 SERVICE_UNAVAILABLE without internals leaked
+      nextRpcResponse = {
+        data: null,
+        error: {
+          code: "PGRST002",
+          message: 'relation "public.project_sources" unavailable',
+        },
+      };
+      const outageRes = await createProjectSourceRoute(
+        new Request(`http://localhost/api/projects/${PROJECT_ID}/sources`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sourceType: "note",
+            sourceLabel: "Outage note",
+            rawText: "Source text long enough to trigger RPC during outage.",
+          }),
+        }),
+        { params: Promise.resolve({ projectId: PROJECT_ID }) },
+      );
+      expect(outageRes.status).toBe(503);
+      const outageBody = (await outageRes.json()) as {
+        error: { message: string; code: string };
+      };
+      expect(outageBody.error.code).toBe("SERVICE_UNAVAILABLE");
+      expect(outageBody.error.message).not.toContain("project_sources");
+
+      // 8. Unexpected RPC payload -> 500 INTERNAL_ERROR without exposing stack or schema
+      nextRpcResponse = { data: { invalid: true }, error: null };
+      const unexpectedRes = await createProjectSourceRoute(
+        new Request(`http://localhost/api/projects/${PROJECT_ID}/sources`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sourceType: "note",
+            sourceLabel: "Malformed test",
+            rawText: "Source text long enough to check unexpected payload guard.",
+          }),
+        }),
+        { params: Promise.resolve({ projectId: PROJECT_ID }) },
+      );
+      expect(unexpectedRes.status).toBe(500);
+      const unexpectedBody = (await unexpectedRes.json()) as {
+        error: { code: string; message: string };
+      };
+      expect(unexpectedBody.error.code).toBe("INTERNAL_ERROR");
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 });

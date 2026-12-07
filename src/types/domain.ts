@@ -64,6 +64,11 @@ export interface ProjectDetailResult {
   sources: ProjectSource[];
 }
 
+export interface CreateProjectSourceResult {
+  source: ProjectSource;
+  replayed: boolean;
+}
+
 /**
  * Grounded evidence snippet attached to a requirement.
  *

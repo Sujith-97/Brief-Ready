@@ -68,7 +68,7 @@ export async function POST(request: Request, context: RouteContext) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const source = await projectService.createProjectSource(
+    const result = await projectService.createProjectSource(
       createServiceContext(auth, requestId),
       {
         ...bodyResult.data,
@@ -76,7 +76,12 @@ export async function POST(request: Request, context: RouteContext) {
       },
     );
 
-    return apiSuccess({ source }, 201, requestId);
+    return apiSuccess(
+      { source: result.source },
+      result.replayed ? 200 : 201,
+      requestId,
+      { replayed: result.replayed },
+    );
   } catch (error) {
     return handleRouteError(error, requestId);
   }

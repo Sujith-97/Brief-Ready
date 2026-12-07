@@ -18,7 +18,7 @@ import {
   serializeSourceForClaimAnalysisRun,
   updateProjectSourceInputSchema,
 } from "@/lib/validation";
-import { NotImplementedServiceError, SupabaseProjectService } from "@/services";
+import { SupabaseProjectService } from "@/services";
 import type { Database } from "@/types";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -55,6 +55,10 @@ function md5Hex(text: string): string {
 
 function createFakeProjectSupabase(
   existingSources: ProjectSourceRow[] = [],
+  onRpc?: (
+    fn: string,
+    params: Record<string, unknown>,
+  ) => Promise<{ data: unknown; error: { code: string; message: string } | null }>,
 ): AppSupabaseClient {
   const project: ProjectRow = {
     id: PROJECT_ID,
@@ -70,6 +74,12 @@ function createFakeProjectSupabase(
   };
 
   return {
+    async rpc(fn: string, params: Record<string, unknown>) {
+      if (onRpc) {
+        return onRpc(fn, params);
+      }
+      return { data: null, error: null };
+    },
     from(table: string) {
       const chain = {
         select() {
@@ -386,34 +396,69 @@ describe("P4.2.4 Canonical Source Normalization, Hash Parity, and Deduplication 
     expect(dedupTuples.size).toBe(1);
   });
 
-  it("enforces normalized bounds inside SupabaseProjectService prior to reaching SQL RPC boundary", async () => {
-    const supabase = createFakeProjectSupabase([
-      {
-        id: SOURCE_ID,
-        project_id: PROJECT_ID,
-        owner_id: USER_ID,
-        source_type: "document",
-        source_label: "Existing Large Source",
-        content_hash: md5Hex("q".repeat(179_980)),
-        raw_text: "q".repeat(179_980),
-        char_count: MAX_AGGREGATE_SOURCE_TEXT_LENGTH - 20,
-        created_at: "2026-12-07T11:00:00.000Z",
-        updated_at: "2026-12-07T11:00:00.000Z",
+  it("sends canonical trimmed payload through create_project_source RPC without client capacity pre-block", async () => {
+    const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
+    const exactBody = "z".repeat(20);
+    const supabase = createFakeProjectSupabase(
+      [
+        {
+          id: SOURCE_ID,
+          project_id: PROJECT_ID,
+          owner_id: USER_ID,
+          source_type: "document",
+          source_label: "Existing Large Source",
+          content_hash: md5Hex("q".repeat(179_980)),
+          raw_text: "q".repeat(179_980),
+          char_count: MAX_AGGREGATE_SOURCE_TEXT_LENGTH - 20,
+          created_at: "2026-12-07T11:00:00.000Z",
+          updated_at: "2026-12-07T11:00:00.000Z",
+        },
+      ],
+      async (fn, params) => {
+        rpcCalls.push({ fn, params });
+        return {
+          data: {
+            replayed: false,
+            source: {
+              id: "33333333-3333-4333-8333-333333333333",
+              projectId: PROJECT_ID,
+              sourceType: "note",
+              sourceLabel: "Normalized Fit",
+              contentHash: md5Hex(exactBody),
+              rawText: exactBody,
+              charCount: exactBody.length,
+              createdAt: "2026-12-07T12:00:00.000Z",
+              updatedAt: "2026-12-07T12:00:00.000Z",
+            },
+          },
+          error: null,
+        };
       },
-    ]);
+    );
     const service = new SupabaseProjectService();
 
-    // Outer padding that stays within 180,000 normalized chars cleanly reaches 501 RPC boundary
-    await expect(
-      service.createProjectSource(
-        { userId: USER_ID, supabase },
-        {
-          projectId: PROJECT_ID,
-          sourceType: "note",
-          sourceLabel: "\tNormalized Fit\r\n",
-          rawText: `\r\n\t  ${"z".repeat(20)}  \t\r\n`,
+    const result = await service.createProjectSource(
+      { userId: USER_ID, supabase },
+      {
+        projectId: PROJECT_ID,
+        sourceType: "note",
+        sourceLabel: "\tNormalized Fit\r\n",
+        rawText: `\r\n\t  ${exactBody}  \t\r\n`,
+      },
+    );
+
+    expect(rpcCalls).toEqual([
+      {
+        fn: "create_project_source",
+        params: {
+          p_project_id: PROJECT_ID,
+          p_source_type: "note",
+          p_source_label: "Normalized Fit",
+          p_raw_text: exactBody,
         },
-      ),
-    ).rejects.toThrowError(NotImplementedServiceError);
+      },
+    ]);
+    expect(result.replayed).toBe(false);
+    expect(result.source.charCount).toBe(20);
   });
 });

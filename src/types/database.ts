@@ -21,7 +21,9 @@ import type {
 } from "./enums";
 import type {
   BriefSectionData,
+  ClientInstructionSourceType,
   ImportanceAssessment,
+  ProjectSource,
   ReadinessMetrics,
   ReadinessReason,
 } from "./domain";
@@ -775,6 +777,27 @@ export interface Database {
     };
     Views: Record<string, never>;
     Functions: {
+      create_project_source: {
+        Args: {
+          p_project_id: string;
+          p_source_type: ClientInstructionSourceType;
+          p_source_label: string;
+          p_raw_text: string;
+        };
+        Returns: {
+          replayed: boolean;
+          source: ProjectSource;
+        };
+      };
+      update_project_source: {
+        Args: {
+          p_source_id: string;
+          p_source_type?: ClientInstructionSourceType | null;
+          p_source_label?: string | null;
+          p_raw_text?: string | null;
+        };
+        Returns: Database["public"]["Tables"]["project_sources"]["Row"];
+      };
       claim_analysis_run: {
         Args: {
           p_project_id: string;

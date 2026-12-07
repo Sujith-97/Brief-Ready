@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GET as getProjectDetailRoute,
@@ -14,11 +17,20 @@ import {
   POST as createProjectRoute,
 } from "@/app/api/projects/route";
 import {
+  buildPartialSourceUpdatePayload,
+  findMatchingExistingSource,
+  formatProvenanceImmutabilityNotice,
+  isProvenanceImmutabilityError,
+  upsertProjectSource,
+} from "@/components/projects/source-helpers";
+import {
+  AppError,
   ConflictAppError,
   ForbiddenAppError,
   NotFoundAppError,
   ServiceUnavailableAppError,
   UnprocessableAppError,
+  ValidationAppError,
 } from "@/lib/api/errors";
 import { apiUnauthorized } from "@/lib/api/response";
 import type { AppSupabaseClient } from "@/lib/supabase/server";
@@ -29,11 +41,13 @@ import {
   checkProjectSourceLimits,
   createProjectInputSchema,
   createProjectSourceInputSchema,
+  normalizeSourceLabel,
+  normalizeSourceText,
   projectQuerySchema,
   updateProjectInputSchema,
   updateProjectSourceInputSchema,
 } from "@/lib/validation";
-import { NotImplementedServiceError, SupabaseProjectService } from "@/services";
+import { SupabaseProjectService } from "@/services";
 import type { Database } from "@/types";
 
 const { mockRequireAuthenticatedUser } = vi.hoisted(() => ({
@@ -52,12 +66,44 @@ vi.mock("@/lib/auth/session", async (importOriginal) => {
 type ProjectRow = Database["public"]["Tables"]["projects"]["Row"];
 type ProjectSourceRow = Database["public"]["Tables"]["project_sources"]["Row"];
 
+interface RpcCallRecord {
+  fn: string;
+  params: Record<string, unknown>;
+}
+
 interface InMemoryStore {
   projects: ProjectRow[];
   sources: ProjectSourceRow[];
+  analyzedSourceIds: Set<string>;
   projectQueries: Array<{ columns: string; filters: Record<string, unknown> }>;
   sourceQueries: Array<{ columns: string; filters: Record<string, unknown> }>;
+  sourceMutations: Array<{ table: string; operation: string }>;
+  rpcCalls: RpcCallRecord[];
   forcedError: { table: string; error: { code: string; message: string } } | null;
+  forcedRpcError: {
+    fn: string;
+    error: { code: string; message: string; details?: string };
+  } | null;
+  forcedRpcData: { fn: string; data: unknown } | null;
+  nextSourceCounter: number;
+}
+
+function md5Hex(value: string): string {
+  return createHash("md5").update(value, "utf8").digest("hex");
+}
+
+function toCamelRpcSource(row: ProjectSourceRow) {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    sourceType: row.source_type,
+    sourceLabel: row.source_label,
+    contentHash: row.content_hash,
+    rawText: row.raw_text,
+    charCount: row.char_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 function createFakeSupabase(
@@ -65,6 +111,325 @@ function createFakeSupabase(
   store: InMemoryStore,
 ): AppSupabaseClient {
   return {
+    async rpc(fn: string, params: Record<string, unknown> = {}) {
+      store.rpcCalls.push({ fn, params: { ...params } });
+
+      if (store.forcedRpcError && store.forcedRpcError.fn === fn) {
+        return { data: null, error: store.forcedRpcError.error };
+      }
+
+      if (store.forcedRpcData && store.forcedRpcData.fn === fn) {
+        return { data: store.forcedRpcData.data, error: null };
+      }
+
+      if (fn === "create_project_source") {
+        const projectId = String(params.p_project_id ?? "");
+        const sourceType = normalizeSourceLabel(
+          String(params.p_source_type ?? ""),
+        );
+        const sourceLabel = normalizeSourceLabel(
+          String(params.p_source_label ?? ""),
+        );
+        const rawText = normalizeSourceText(String(params.p_raw_text ?? ""));
+
+        if (
+          !["transcript", "document", "email", "note"].includes(sourceType)
+        ) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[VALIDATION_ERROR] Source type must be one of transcript, document, email, or note.",
+            },
+          };
+        }
+
+        if (sourceLabel.length < 1 || sourceLabel.length > 140) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[VALIDATION_ERROR] Source label must be between 1 and 140 characters.",
+            },
+          };
+        }
+
+        if (rawText.length < 20 || rawText.length > 50_000) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[VALIDATION_ERROR] Source text must be between 20 and 50000 characters.",
+            },
+          };
+        }
+
+        const project = store.projects.find(
+          (p) => p.id === projectId && p.owner_id === activeUserId,
+        );
+        if (!project) {
+          return {
+            data: null,
+            error: {
+              code: "P0002",
+              message: "[NOT_FOUND] Requested project was not found.",
+            },
+          };
+        }
+
+        if (project.status === "archived") {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[CONFLICT] Archived projects cannot add new client instruction sources.",
+            },
+          };
+        }
+
+        const contentHash = md5Hex(rawText);
+        const existing = store.sources.find(
+          (s) =>
+            s.project_id === projectId &&
+            s.owner_id === activeUserId &&
+            s.source_type === sourceType &&
+            s.source_label === sourceLabel &&
+            s.content_hash === contentHash,
+        );
+
+        if (existing) {
+          return {
+            data: {
+              replayed: true,
+              source: toCamelRpcSource(existing),
+            },
+            error: null,
+          };
+        }
+
+        const projectSources = store.sources.filter(
+          (s) => s.project_id === projectId && s.owner_id === activeUserId,
+        );
+        if (projectSources.length >= 10) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[UNPROCESSABLE_ENTITY] Projects may contain at most 10 sources.",
+            },
+          };
+        }
+
+        const existingChars = projectSources.reduce(
+          (sum, s) => sum + s.char_count,
+          0,
+        );
+        if (existingChars + rawText.length > 180_000) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[UNPROCESSABLE_ENTITY] Aggregate source character count exceeds the 180000 character limit.",
+            },
+          };
+        }
+
+        const now = new Date().toISOString();
+        store.nextSourceCounter += 1;
+        const suffix = String(store.nextSourceCounter).padStart(12, "0");
+        const created: ProjectSourceRow = {
+          id: `77777777-7777-4777-8777-${suffix}`,
+          project_id: projectId,
+          owner_id: activeUserId,
+          source_type: sourceType as ProjectSourceRow["source_type"],
+          source_label: sourceLabel,
+          content_hash: contentHash,
+          raw_text: rawText,
+          char_count: rawText.length,
+          created_at: now,
+          updated_at: now,
+        };
+        store.sources.unshift(created);
+
+        return {
+          data: {
+            replayed: false,
+            source: toCamelRpcSource(created),
+          },
+          error: null,
+        };
+      }
+
+      if (fn === "update_project_source") {
+        const sourceId = String(params.p_source_id ?? "");
+        const hasType = params.p_source_type !== undefined && params.p_source_type !== null;
+        const hasLabel = params.p_source_label !== undefined && params.p_source_label !== null;
+        const hasText = params.p_raw_text !== undefined && params.p_raw_text !== null;
+
+        if (!hasType && !hasLabel && !hasText) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[VALIDATION_ERROR] Provide at least one source field to update.",
+            },
+          };
+        }
+
+        const idx = store.sources.findIndex(
+          (s) => s.id === sourceId && s.owner_id === activeUserId,
+        );
+        if (idx === -1) {
+          return {
+            data: null,
+            error: {
+              code: "P0002",
+              message: "[NOT_FOUND] Project source was not found.",
+            },
+          };
+        }
+
+        const current = store.sources[idx]!;
+        const project = store.projects.find(
+          (p) => p.id === current.project_id && p.owner_id === activeUserId,
+        );
+        if (!project) {
+          return {
+            data: null,
+            error: {
+              code: "P0002",
+              message: "[NOT_FOUND] Project was not found.",
+            },
+          };
+        }
+
+        if (project.status === "archived") {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[CONFLICT] Archived projects cannot modify client instruction sources.",
+            },
+          };
+        }
+
+        if (store.analyzedSourceIds.has(current.id)) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[CONFLICT] Sources already referenced by analysis runs or requirement evidence cannot be modified.",
+            },
+          };
+        }
+
+        const nextType = hasType
+          ? normalizeSourceLabel(String(params.p_source_type))
+          : current.source_type;
+        if (!["transcript", "document", "email", "note"].includes(nextType)) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[VALIDATION_ERROR] Source type must be one of transcript, document, email, or note.",
+            },
+          };
+        }
+
+        const nextLabel = hasLabel
+          ? normalizeSourceLabel(String(params.p_source_label))
+          : current.source_label;
+        if (nextLabel.length < 1 || nextLabel.length > 140) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[VALIDATION_ERROR] Source label must be between 1 and 140 characters.",
+            },
+          };
+        }
+
+        const nextText = hasText
+          ? normalizeSourceText(String(params.p_raw_text))
+          : current.raw_text;
+        if (nextText.length < 20 || nextText.length > 50_000) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[VALIDATION_ERROR] Source text must be between 20 and 50000 characters.",
+            },
+          };
+        }
+
+        const nextHash = md5Hex(nextText);
+        const otherChars = store.sources
+          .filter(
+            (s) =>
+              s.project_id === project.id &&
+              s.owner_id === activeUserId &&
+              s.id !== current.id,
+          )
+          .reduce((sum, s) => sum + s.char_count, 0);
+
+        if (otherChars + nextText.length > 180_000) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[UNPROCESSABLE_ENTITY] Aggregate source character count exceeds the 180000 character limit.",
+            },
+          };
+        }
+
+        const dupSibling = store.sources.some(
+          (s) =>
+            s.project_id === project.id &&
+            s.owner_id === activeUserId &&
+            s.id !== current.id &&
+            s.source_type === nextType &&
+            s.source_label === nextLabel &&
+            s.content_hash === nextHash,
+        );
+        if (dupSibling) {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[CONFLICT] Another source with the same type, label, and content already exists in this project.",
+            },
+          };
+        }
+
+        const updated: ProjectSourceRow = {
+          ...current,
+          source_type: nextType as ProjectSourceRow["source_type"],
+          source_label: nextLabel,
+          content_hash: nextHash,
+          raw_text: nextText,
+          char_count: nextText.length,
+          updated_at: new Date().toISOString(),
+        };
+        store.sources[idx] = updated;
+        return { data: updated, error: null };
+      }
+
+      return { data: null, error: null };
+    },
     from(table: string) {
       let selectedColumns = "";
       let countMode: string | undefined;
@@ -193,6 +558,17 @@ function createFakeSupabase(
         }
 
         if (table === "project_sources") {
+          if (operation !== "select") {
+            store.sourceMutations.push({ table, operation });
+            return {
+              data: null,
+              error: {
+                code: "42501",
+                message: 'permission denied for table "project_sources"',
+              },
+            };
+          }
+
           store.sourceQueries.push({
             columns: selectedColumns,
             filters: { ...eqFilters },
@@ -302,6 +678,7 @@ const PROJ_A2 = "11111111-1111-4111-8111-222222222222";
 const PROJ_A3 = "11111111-1111-4111-8111-333333333333";
 const PROJ_B1 = "22222222-2222-4222-8222-111111111111";
 const SRC_A1 = "33333333-3333-4333-8333-111111111111";
+const SRC_A2 = "33333333-3333-4333-8333-222222222222";
 const SRC_B1 = "44444444-4444-4444-8444-111111111111";
 
 function createSeedStore(): InMemoryStore {
@@ -363,11 +740,29 @@ function createSeedStore(): InMemoryStore {
         owner_id: USER_A,
         source_type: "transcript",
         source_label: "Kickoff Call",
-        content_hash: "hash-a1",
-        raw_text: "  Client transcript line 1\n  Line 2 with exact formatting preserved. ",
-        char_count: 72,
+        content_hash: md5Hex(
+          "Client transcript line 1\n  Line 2 with exact formatting preserved.",
+        ),
+        raw_text:
+          "Client transcript line 1\n  Line 2 with exact formatting preserved.",
+        char_count: 69,
         created_at: "2026-12-07T11:00:00.000Z",
         updated_at: "2026-12-07T11:00:00.000Z",
+      },
+      {
+        id: SRC_A2,
+        project_id: PROJ_A2,
+        owner_id: USER_A,
+        source_type: "document",
+        source_label: "Billing Spec",
+        content_hash: md5Hex(
+          "Automated PDF invoices must include tax breakdowns per jurisdiction.",
+        ),
+        raw_text:
+          "Automated PDF invoices must include tax breakdowns per jurisdiction.",
+        char_count: 68,
+        created_at: "2026-12-07T11:30:00.000Z",
+        updated_at: "2026-12-07T11:30:00.000Z",
       },
       {
         id: SRC_B1,
@@ -382,9 +777,15 @@ function createSeedStore(): InMemoryStore {
         updated_at: "2026-12-07T12:00:00.000Z",
       },
     ],
+    analyzedSourceIds: new Set(),
     projectQueries: [],
     sourceQueries: [],
+    sourceMutations: [],
+    rpcCalls: [],
     forcedError: null,
+    forcedRpcError: null,
+    forcedRpcData: null,
+    nextSourceCounter: 10,
   };
 }
 
@@ -489,7 +890,7 @@ describe("P4.2 project & source management service and contracts", () => {
     );
     expect(detail?.sources).toHaveLength(1);
     expect(detail?.sources[0]?.rawText).toBe(
-      "  Client transcript line 1\n  Line 2 with exact formatting preserved. ",
+      "Client transcript line 1\n  Line 2 with exact formatting preserved.",
     );
 
     // Cross-user access returns null / 404 NOT_FOUND
@@ -555,10 +956,10 @@ describe("P4.2 project & source management service and contracts", () => {
     expect("DELETE" in projectByIdRouteModule).toBe(false);
   });
 
-  it("validates source types, length limits, and aggregate project caps, stopping before unsupported source DML", async () => {
+  it("creates, replays, and updates project sources via Migration 000009 RPCs without direct table DML", async () => {
     const supabase = createFakeSupabase(USER_A, store);
 
-    // Disallows clarification type in standalone source schema
+    // 1. Zod schema boundary checks still apply
     expect(
       createProjectSourceInputSchema.safeParse({
         projectId: PROJ_A1,
@@ -579,7 +980,6 @@ describe("P4.2 project & source management service and contracts", () => {
       ).toBe(true);
     }
 
-    // Too short (< 20 trimmed chars) / too long (> 50,000 chars)
     expect(
       createProjectSourceInputSchema.safeParse({
         projectId: PROJ_A1,
@@ -598,72 +998,533 @@ describe("P4.2 project & source management service and contracts", () => {
       }).success,
     ).toBe(false);
 
-    expect(updateProjectSourceInputSchema.safeParse({
-      projectId: PROJ_A1,
-      sourceId: SRC_A1,
-    }).success).toBe(false);
-
-    // Aggregate limit (180,000) & 10-source cap
-    const nineLargeSources = Array.from({ length: MAX_ANALYSIS_SOURCES - 1 }, (_, i) => ({
-      id: `s-${i}`,
-      charCount: 18_000,
-    }));
-    const underCap = checkProjectSourceLimits(nineLargeSources, "A".repeat(18_000));
-    expect(underCap.ok).toBe(true);
-
-    const overAggregate = checkProjectSourceLimits(
-      [{ id: "s-1", charCount: MAX_AGGREGATE_SOURCE_TEXT_LENGTH - 10 }],
-      "A".repeat(25),
-    );
-    expect(overAggregate.ok).toBe(false);
-
-    const tenExisting = Array.from({ length: MAX_ANALYSIS_SOURCES }, (_, i) => ({
-      id: `s-${i}`,
-      charCount: 100,
-    }));
-    expect(checkProjectSourceLimits(tenExisting, "A".repeat(30)).ok).toBe(false);
-    // Updating one of the 10 existing sources stays within 10 count
+    // Empty update rejection
     expect(
-      checkProjectSourceLimits(tenExisting, "A".repeat(30), "s-0").ok,
-    ).toBe(true);
+      updateProjectSourceInputSchema.safeParse({
+        projectId: PROJ_A1,
+        sourceId: SRC_A1,
+      }).success,
+    ).toBe(false);
 
-    // Service stops standalone source write per Section 10 with NotImplementedServiceError (501)
+    await expect(
+      service.updateProjectSource(
+        { userId: USER_A, supabase },
+        {
+          projectId: PROJ_A1,
+          sourceId: SRC_A1,
+        },
+      ),
+    ).rejects.toThrow();
+
+    // 2. Successful source creation returns replayed=false and invokes create_project_source RPC
+    const created = await service.createProjectSource(
+      { userId: USER_A, supabase, requestId: "req-src-create" },
+      {
+        projectId: PROJ_A1,
+        sourceType: "document",
+        sourceLabel: "  PRD v1  ",
+        rawText:
+          "\r\nDetailed product requirements covering authentication and RBAC.\t\r\n",
+      },
+    );
+    expect(created.replayed).toBe(false);
+    expect(created.source.sourceLabel).toBe("PRD v1");
+    expect(created.source.rawText).toBe(
+      "Detailed product requirements covering authentication and RBAC.",
+    );
+    expect(store.rpcCalls[0]).toEqual({
+      fn: "create_project_source",
+      params: {
+        p_project_id: PROJ_A1,
+        p_source_type: "document",
+        p_source_label: "PRD v1",
+        p_raw_text:
+          "Detailed product requirements covering authentication and RBAC.",
+      },
+    });
+
+    // 3. Idempotent replay with outer whitespace variants returns replayed=true & identical DB id
+    const replayed = await service.createProjectSource(
+      { userId: USER_A, supabase, requestId: "req-src-replay" },
+      {
+        projectId: PROJ_A1,
+        sourceType: "document",
+        sourceLabel: "\tPRD v1\n",
+        rawText:
+          "   Detailed product requirements covering authentication and RBAC.   ",
+      },
+    );
+    expect(replayed.replayed).toBe(true);
+    expect(replayed.source.id).toBe(created.source.id);
+
+    // 4. Partial updates send only changed fields and preserve untouched fields
+    const updatedLabel = await service.updateProjectSource(
+      { userId: USER_A, supabase, requestId: "req-src-partial-label" },
+      {
+        projectId: PROJ_A1,
+        sourceId: created.source.id,
+        sourceLabel: "  PRD v1 Final  ",
+      },
+    );
+    expect(updatedLabel.sourceLabel).toBe("PRD v1 Final");
+    expect(updatedLabel.sourceType).toBe("document");
+    expect(updatedLabel.rawText).toBe(created.source.rawText);
+
+    const lastRpc = store.rpcCalls[store.rpcCalls.length - 1];
+    expect(lastRpc).toEqual({
+      fn: "update_project_source",
+      params: {
+        p_source_id: created.source.id,
+        p_source_label: "PRD v1 Final",
+      },
+    });
+
+    const updatedType = await service.updateProjectSource(
+      { userId: USER_A, supabase, requestId: "req-src-partial-type" },
+      {
+        projectId: PROJ_A1,
+        sourceId: created.source.id,
+        sourceType: "email",
+      },
+    );
+    expect(updatedType.sourceType).toBe("email");
+    expect(updatedType.sourceLabel).toBe("PRD v1 Final");
+
+    // Zero direct table INSERT/UPDATE performed on project_sources
+    expect(store.sourceMutations).toHaveLength(0);
+  });
+
+  it("delegates capacity enforcement to Postgres so full-capacity duplicate retries replay cleanly", async () => {
+    const supabase = createFakeSupabase(USER_A, store);
+
+    // Fill PROJ_A1 up to 10/10 sources (SRC_A1 already exists -> add 9 more)
+    const firstBatch: string[] = [];
+    for (let i = 1; i <= MAX_ANALYSIS_SOURCES - 1; i++) {
+      const res = await service.createProjectSource(
+        { userId: USER_A, supabase },
+        {
+          projectId: PROJ_A1,
+          sourceType: "note",
+          sourceLabel: `Capacity Note #${i}`,
+          rawText: `Requirement note ${i} with sufficient length for cap test.`,
+        },
+      );
+      firstBatch.push(res.source.id);
+    }
+
+    // Retrying duplicate #1 at 10/10 capacity succeeds via idempotent replay
+    const fullCountReplay = await service.createProjectSource(
+      { userId: USER_A, supabase },
+      {
+        projectId: PROJ_A1,
+        sourceType: "note",
+        sourceLabel: "Capacity Note #1",
+        rawText: "Requirement note 1 with sufficient length for cap test.",
+      },
+    );
+    expect(fullCountReplay.replayed).toBe(true);
+    expect(fullCountReplay.source.id).toBe(firstBatch[0]);
+
+    // Attempting an 11th distinct source hits authoritative Postgres 422 cap
     await expect(
       service.createProjectSource(
         { userId: USER_A, supabase },
         {
           projectId: PROJ_A1,
-          sourceType: "document",
-          sourceLabel: "PRD v1",
-          rawText: "Detailed product requirements covering authentication and RBAC.",
-        },
-      ),
-    ).rejects.toThrowError(NotImplementedServiceError);
-
-    // Archived project blocks source write upfront (409)
-    await expect(
-      service.createProjectSource(
-        { userId: USER_A, supabase },
-        {
-          projectId: PROJ_A3,
           sourceType: "note",
-          sourceLabel: "Archived attempt",
-          rawText: "Cannot attach source text to an archived workspace project.",
+          sourceLabel: "Eleventh Distinct Note",
+          rawText: "Eleventh distinct source must fail 10-source cap.",
         },
       ),
-    ).rejects.toThrowError(ConflictAppError);
+    ).rejects.toThrowError(UnprocessableAppError);
 
-    // Cross-user project source access rejected with 404
-    await expect(
-      service.updateProjectSource(
-        { userId: USER_A, supabase },
-        {
-          projectId: PROJ_B1,
-          sourceId: SRC_B1,
-          sourceLabel: "Tampered",
+    // Also test 180,000 aggregate character full-capacity duplicate replay
+    store.sources = [
+      {
+        id: "55555555-5555-4555-8555-000000000001",
+        project_id: PROJ_A1,
+        owner_id: USER_A,
+        source_type: "document",
+        source_label: "Chunk 1",
+        content_hash: md5Hex("a".repeat(45_000)),
+        raw_text: "a".repeat(45_000),
+        char_count: 45_000,
+        created_at: "2026-12-07T10:00:00.000Z",
+        updated_at: "2026-12-07T10:00:00.000Z",
+      },
+      {
+        id: "55555555-5555-4555-8555-000000000002",
+        project_id: PROJ_A1,
+        owner_id: USER_A,
+        source_type: "document",
+        source_label: "Chunk 2",
+        content_hash: md5Hex("b".repeat(45_000)),
+        raw_text: "b".repeat(45_000),
+        char_count: 45_000,
+        created_at: "2026-12-07T10:01:00.000Z",
+        updated_at: "2026-12-07T10:01:00.000Z",
+      },
+      {
+        id: "55555555-5555-4555-8555-000000000003",
+        project_id: PROJ_A1,
+        owner_id: USER_A,
+        source_type: "document",
+        source_label: "Chunk 3",
+        content_hash: md5Hex("c".repeat(45_000)),
+        raw_text: "c".repeat(45_000),
+        char_count: 45_000,
+        created_at: "2026-12-07T10:02:00.000Z",
+        updated_at: "2026-12-07T10:02:00.000Z",
+      },
+      {
+        id: "55555555-5555-4555-8555-000000000004",
+        project_id: PROJ_A1,
+        owner_id: USER_A,
+        source_type: "document",
+        source_label: "Chunk 4",
+        content_hash: md5Hex("d".repeat(45_000)),
+        raw_text: "d".repeat(45_000),
+        char_count: 45_000,
+        created_at: "2026-12-07T10:03:00.000Z",
+        updated_at: "2026-12-07T10:03:00.000Z",
+      },
+    ];
+
+    const fullCharReplay = await service.createProjectSource(
+      { userId: USER_A, supabase },
+      {
+        projectId: PROJ_A1,
+        sourceType: "document",
+        sourceLabel: "Chunk 1",
+        rawText: "a".repeat(45_000),
+      },
+    );
+    expect(fullCharReplay.replayed).toBe(true);
+    expect(fullCharReplay.source.id).toBe(
+      "55555555-5555-4555-8555-000000000001",
+    );
+
+    // Helper boundary check remains accurate for unrelated additions
+    expect(
+      checkProjectSourceLimits(
+        [{ id: "s-1", charCount: MAX_AGGREGATE_SOURCE_TEXT_LENGTH - 10 }],
+        "A".repeat(25),
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("enforces archived lockouts, cross-project scoping, provenance immutability, DB errors, and RPC outage handling", async () => {
+    const supabase = createFakeSupabase(USER_A, store);
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      // Archived project rejects create & update (409)
+      await expect(
+        service.createProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A3,
+            sourceType: "note",
+            sourceLabel: "Archived attempt",
+            rawText: "Cannot attach source text to an archived workspace project.",
+          },
+        ),
+      ).rejects.toThrowError(ConflictAppError);
+
+      store.sources.push({
+        id: "33333333-3333-4333-8333-999999999999",
+        project_id: PROJ_A3,
+        owner_id: USER_A,
+        source_type: "note",
+        source_label: "Pre-archive note",
+        content_hash: md5Hex("Historical note prior to archiving project."),
+        raw_text: "Historical note prior to archiving project.",
+        char_count: 43,
+        created_at: "2026-12-07T09:00:00.000Z",
+        updated_at: "2026-12-07T09:00:00.000Z",
+      });
+      await expect(
+        service.updateProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A3,
+            sourceId: "33333333-3333-4333-8333-999999999999",
+            sourceLabel: "Updated after archive",
+          },
+        ),
+      ).rejects.toThrowError(ConflictAppError);
+
+      // Cross-user access rejects with 404 NOT_FOUND
+      await expect(
+        service.createProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_B1,
+            sourceType: "note",
+            sourceLabel: "Cross-user probe",
+            rawText: "Should reject access to another user workspace cleanly.",
+          },
+        ),
+      ).rejects.toThrowError(NotFoundAppError);
+
+      await expect(
+        service.updateProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_B1,
+            sourceId: SRC_B1,
+            sourceLabel: "Tampered",
+          },
+        ),
+      ).rejects.toThrowError(NotFoundAppError);
+
+      // Same-user cross-project sourceId mismatch MUST reject with 404 BEFORE calling update_project_source RPC
+      const callsBeforeMismatch = store.rpcCalls.length;
+      await expect(
+        service.updateProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A1,
+            sourceId: SRC_A2,
+            sourceLabel: "Cross-project source hijack attempt",
+          },
+        ),
+      ).rejects.toThrowError(NotFoundAppError);
+      expect(store.rpcCalls.length).toBe(callsBeforeMismatch);
+
+      // Provenance immutability rejects updates to analyzed sources with 409 CONFLICT
+      store.analyzedSourceIds.add(SRC_A1);
+      await expect(
+        service.updateProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A1,
+            sourceId: SRC_A1,
+            sourceLabel: "Attempt edit after analysis",
+          },
+        ),
+      ).rejects.toThrowError(ConflictAppError);
+
+      // Database validation error translation ([VALIDATION_ERROR] -> 400)
+      store.forcedRpcError = {
+        fn: "create_project_source",
+        error: {
+          code: "P0001",
+          message:
+            "[VALIDATION_ERROR] Source label must be between 1 and 140 characters.",
         },
+      };
+      await expect(
+        service.createProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A1,
+            sourceType: "note",
+            sourceLabel: "Valid Label",
+            rawText: "Valid text over twenty characters for testing RPC error.",
+          },
+        ),
+      ).rejects.toThrowError(ValidationAppError);
+
+      // Database unavailable (PGRST002 -> 503)
+      store.forcedRpcError = {
+        fn: "create_project_source",
+        error: {
+          code: "PGRST002",
+          message: "Could not query the database for the schema cache",
+        },
+      };
+      await expect(
+        service.createProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A1,
+            sourceType: "note",
+            sourceLabel: "Outage probe",
+            rawText: "Valid text over twenty characters for testing 503.",
+          },
+        ),
+      ).rejects.toThrowError(ServiceUnavailableAppError);
+
+      // Missing/unavailable RPC function (PGRST202 -> opaque 500 AppError)
+      store.forcedRpcError = {
+        fn: "create_project_source",
+        error: {
+          code: "PGRST202",
+          message:
+            "Could not find the function public.create_project_source in schema cache",
+        },
+      };
+      await expect(
+        service.createProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A1,
+            sourceType: "note",
+            sourceLabel: "Missing RPC probe",
+            rawText: "Valid text over twenty characters for testing PGRST202.",
+          },
+        ),
+      ).rejects.toThrowError(AppError);
+
+      store.forcedRpcError = null;
+
+      // Unexpected / malformed RPC payload -> safe 500 AppError
+      store.forcedRpcData = {
+        fn: "create_project_source",
+        data: { unexpectedShape: true },
+      };
+      await expect(
+        service.createProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A1,
+            sourceType: "note",
+            sourceLabel: "Malformed create probe",
+            rawText: "Valid text over twenty characters for malformed response.",
+          },
+        ),
+      ).rejects.toThrowError(AppError);
+
+      // Wrong projectId returned inside create_project_source payload -> 500 AppError
+      store.forcedRpcData = {
+        fn: "create_project_source",
+        data: {
+          replayed: false,
+          source: {
+            id: "88888888-8888-4888-8888-888888888888",
+            projectId: PROJ_B1,
+            sourceType: "note",
+            sourceLabel: "Mismatch",
+            contentHash: "abc",
+            rawText: "Mismatched project returned in JSONB payload test.",
+            charCount: 50,
+            createdAt: "2026-12-07T12:00:00.000Z",
+            updatedAt: "2026-12-07T12:00:00.000Z",
+          },
+        },
+      };
+      await expect(
+        service.createProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A1,
+            sourceType: "note",
+            sourceLabel: "Mismatch probe",
+            rawText: "Valid text over twenty characters for project mismatch.",
+          },
+        ),
+      ).rejects.toThrowError(AppError);
+
+      // Unexpected update_project_source response (null) -> 500 AppError
+      store.forcedRpcData = {
+        fn: "update_project_source",
+        data: null,
+      };
+      await expect(
+        service.updateProjectSource(
+          { userId: USER_A, supabase },
+          {
+            projectId: PROJ_A2,
+            sourceId: SRC_A2,
+            sourceLabel: "Malformed update",
+          },
+        ),
+      ).rejects.toThrowError(AppError);
+    } finally {
+      consoleSpy.mockRestore();
+    }
+
+    // Confirm project service and source route never import or call service_role / createSupabaseAdminClient
+    const serviceCode = fs.readFileSync(
+      path.resolve(process.cwd(), "src/services/project.service.ts"),
+      "utf8",
+    );
+    const routeCode = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        "src/app/api/projects/[projectId]/sources/route.ts",
       ),
-    ).rejects.toThrowError(NotFoundAppError);
+      "utf8",
+    );
+    expect(serviceCode).not.toContain("createSupabaseAdminClient");
+    expect(serviceCode).not.toContain("SUPABASE_SERVICE_ROLE_KEY");
+    expect(routeCode).not.toContain("createSupabaseAdminClient");
+    expect(routeCode).not.toContain("SUPABASE_SERVICE_ROLE_KEY");
+  });
+
+  it("handles UI source upsert without duplicates on replay, partial update diffs, and provenance notices", () => {
+    const existing = [toCamelRpcSource(store.sources[0]!), toCamelRpcSource(store.sources[1]!)];
+
+    // Replay matching SRC_A1 upserts in place with zero duplicate rows
+    const replayed = {
+      ...existing[0]!,
+      updatedAt: "2026-12-07T14:00:00.000Z",
+    };
+    const afterReplay = upsertProjectSource(existing, replayed);
+    expect(afterReplay).toHaveLength(existing.length);
+    expect(afterReplay.filter((s) => s.id === SRC_A1)).toHaveLength(1);
+    expect(afterReplay[0]?.updatedAt).toBe("2026-12-07T14:00:00.000Z");
+
+    // New source prepends cleanly
+    const brandNew = {
+      ...existing[0]!,
+      id: "99999999-9999-4999-8999-999999999999",
+      sourceLabel: "Brand New",
+    };
+    const afterCreate = upsertProjectSource(afterReplay, brandNew);
+    expect(afterCreate).toHaveLength(existing.length + 1);
+    expect(afterCreate[0]?.id).toBe(brandNew.id);
+
+    // Matching candidate detected even with leading/trailing whitespace
+    const match = findMatchingExistingSource(afterCreate, {
+      sourceType: "transcript",
+      sourceLabel: "  Kickoff Call  ",
+      rawText: `\r\n${existing[0]!.rawText}\t`,
+    });
+    expect(match?.id).toBe(SRC_A1);
+
+    // Partial update helper skips no-op edits & emits only modified normalized fields
+    expect(
+      buildPartialSourceUpdatePayload(existing[0]!, {
+        sourceType: "transcript",
+        sourceLabel: "  Kickoff Call  ",
+        rawText: `\t${existing[0]!.rawText}\n`,
+      }),
+    ).toEqual({ hasChanges: false });
+
+    expect(
+      buildPartialSourceUpdatePayload(existing[0]!, {
+        sourceType: "email",
+        sourceLabel: "  Kickoff Call  ",
+        rawText: existing[0]!.rawText,
+      }),
+    ).toEqual({
+      hasChanges: true,
+      payload: {
+        sourceId: SRC_A1,
+        sourceType: "email",
+      },
+    });
+
+    // Provenance immutability error helper detection & clear developer messaging
+    expect(
+      isProvenanceImmutabilityError(
+        409,
+        "Sources already referenced by analysis runs or requirement evidence cannot be modified.",
+      ),
+    ).toBe(true);
+    expect(
+      isProvenanceImmutabilityError(
+        409,
+        "Archived projects cannot modify client instruction sources.",
+      ),
+    ).toBe(false);
+    expect(
+      formatProvenanceImmutabilityNotice(
+        "Sources already referenced by analysis runs or requirement evidence cannot be modified.",
+      ),
+    ).toContain("Add a new source entry");
   });
 
   it("translates database failures cleanly through handleDatabaseError", async () => {
@@ -799,7 +1660,10 @@ describe("P4.2 project & source management service and contracts", () => {
     const srcPostRes = await postSourceRoute(
       new Request(`http://localhost/api/projects/${PROJ_A1}/sources`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-request-id": "req-src-post",
+        },
         body: JSON.stringify({
           sourceType: "document",
           sourceLabel: "Spec Doc",
@@ -808,12 +1672,49 @@ describe("P4.2 project & source management service and contracts", () => {
       }),
       { params: Promise.resolve({ projectId: PROJ_A1 }) },
     );
-    expect(srcPostRes.status).toBe(501);
+    expect(srcPostRes.status).toBe(201);
+    const srcPostBody = (await srcPostRes.json()) as {
+      ok: boolean;
+      data: { source: { id: string; sourceLabel: string } };
+      meta: { requestId?: string; replayed?: boolean };
+    };
+    expect(srcPostBody.ok).toBe(true);
+    expect(srcPostBody.meta.replayed).toBe(false);
+    expect(srcPostBody.meta.requestId).toBe("req-src-post");
+
+    // Duplicate POST replays HTTP 200 + meta.replayed: true with identical source id
+    const srcReplayRes = await postSourceRoute(
+      new Request(`http://localhost/api/projects/${PROJ_A1}/sources`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-request-id": "req-src-replay-http",
+        },
+        body: JSON.stringify({
+          sourceType: "document",
+          sourceLabel: "  Spec Doc  ",
+          rawText: "\r\nSystem requires single sign-on for workspace members.\t",
+        }),
+      }),
+      { params: Promise.resolve({ projectId: PROJ_A1 }) },
+    );
+    expect(srcReplayRes.status).toBe(200);
+    const srcReplayBody = (await srcReplayRes.json()) as {
+      ok: boolean;
+      data: { source: { id: string } };
+      meta: { requestId?: string; replayed?: boolean };
+    };
+    expect(srcReplayBody.data.source.id).toBe(srcPostBody.data.source.id);
+    expect(srcReplayBody.meta.replayed).toBe(true);
+    expect(srcReplayBody.meta.requestId).toBe("req-src-replay-http");
 
     const srcPatchRes = await patchSourceRoute(
       new Request(`http://localhost/api/projects/${PROJ_A1}/sources`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-request-id": "req-src-patch",
+        },
         body: JSON.stringify({
           sourceId: SRC_A1,
           sourceLabel: "Updated label",
@@ -821,7 +1722,44 @@ describe("P4.2 project & source management service and contracts", () => {
       }),
       { params: Promise.resolve({ projectId: PROJ_A1 }) },
     );
-    expect(srcPatchRes.status).toBe(501);
+    expect(srcPatchRes.status).toBe(200);
+    const srcPatchBody = (await srcPatchRes.json()) as {
+      ok: boolean;
+      data: { source: { id: string; sourceLabel: string } };
+      meta: { requestId?: string };
+    };
+    expect(srcPatchBody.data.source.id).toBe(SRC_A1);
+    expect(srcPatchBody.data.source.sourceLabel).toBe("Updated label");
+    expect(srcPatchBody.meta.requestId).toBe("req-src-patch");
+
+    // Cross-project sourceId in PATCH returns 404
+    const crossProjPatchRes = await patchSourceRoute(
+      new Request(`http://localhost/api/projects/${PROJ_A1}/sources`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sourceId: SRC_A2,
+          sourceLabel: "Wrong project",
+        }),
+      }),
+      { params: Promise.resolve({ projectId: PROJ_A1 }) },
+    );
+    expect(crossProjPatchRes.status).toBe(404);
+
+    // Provenance immutability error on PATCH returns 409 CONFLICT
+    store.analyzedSourceIds.add(SRC_A1);
+    const lockedPatchRes = await patchSourceRoute(
+      new Request(`http://localhost/api/projects/${PROJ_A1}/sources`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sourceId: SRC_A1,
+          sourceLabel: "Edit locked source",
+        }),
+      }),
+      { params: Promise.resolve({ projectId: PROJ_A1 }) },
+    );
+    expect(lockedPatchRes.status).toBe(409);
 
     // Archive route test
     const archiveRes = await patchProjectRoute(

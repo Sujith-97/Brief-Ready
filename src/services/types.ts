@@ -6,6 +6,7 @@ import type {
   ChecklistTask,
   ClarificationQuestion,
   ClarificationResponse,
+  CreateProjectSourceResult,
   MissingInformation,
   Project,
   ProjectDetailResult,
@@ -80,7 +81,7 @@ export interface ProjectService {
   createProjectSource(
     ctx: ServiceContext,
     input: CreateProjectSourceInput,
-  ): Promise<ProjectSource>;
+  ): Promise<CreateProjectSourceResult>;
   updateProjectSource(
     ctx: ServiceContext,
     input: UpdateProjectSourceInput,

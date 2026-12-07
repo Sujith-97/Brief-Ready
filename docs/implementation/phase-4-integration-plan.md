@@ -235,19 +235,21 @@ flowchart LR
 ### Milestone P4.2: Project & Source Management
 
 - **Estimated Complexity:** Medium
+- **Status (`P4.2` + `P4.2.7` Complete — `2026-12-07`):** Project CRUD (`GET`/`POST`/`PATCH`) and Migration `000009` source management (`GET`/`POST`/`PATCH` on `/api/projects/[projectId]/sources` via `create_project_source` and project-scoped `update_project_source` RPCs) are implemented, wired into `ProjectWorkspaceShell`, and verified against repository tests, typecheck, lint, and production build (with live PG 17 RPC verification recorded in `P4.2.6`).
 
 1. **Objective:**
-   Implement `GET/POST/PATCH` CRUD for `projects` and read hydration of associated `project_sources` in `src/services/project.service.ts` and `src/app/api/projects/**`, obeying RLS isolation and archive lifecycle rules.
+   Implement `GET/POST/PATCH` CRUD for `projects` and read/write source management (`project_sources`) in `src/services/project.service.ts` and `src/app/api/projects/**`, obeying RLS isolation, Migration `000009` RPC security/provenance rules, and archive lifecycle rules.
 
-2. **Files likely to change:**
+2. **Files changed / involved:**
+   - `src/types/database.ts`, `src/types/domain.ts`, `src/services/types.ts`
    - `src/services/project.service.ts`
-   - `src/services/types.ts`
    - `src/app/api/projects/route.ts`
    - `src/app/api/projects/[projectId]/route.ts`
-   - `src/lib/validation/project.ts` (if query/update defaults need normalization)
+   - `src/app/api/projects/[projectId]/sources/route.ts`
+   - `src/lib/validation/project.ts`, `src/lib/validation/source-normalization.ts`
    - `src/app/(workspace)/projects/page.tsx`
    - `src/app/(workspace)/projects/[projectId]/page.tsx`
-   - `src/components/projects/project-form.tsx`
+   - `src/components/projects/project-form.tsx`, `src/components/projects/project-workspace-shell.tsx`, `src/components/projects/source-helpers.ts`
 
 3. **Dependencies:**
    - `P4.1`
@@ -257,33 +259,38 @@ flowchart LR
    - `POST /api/projects`: Insert into `projects` (with `owner_id = user.id`, initial `status = 'draft'`).
    - `GET /api/projects/[projectId]`: Select owned project + associated `project_sources` summary/rows. Return `404` if missing or unowned.
    - `PATCH /api/projects/[projectId]`: Update editable project fields (`name`, `clientName`, `summary`, `rawInputText`, or archival `status = 'archived'` — see Unresolved Decisions regarding `status` / `readiness_score` guard). Note: `src/app/api/projects/[projectId]/route.ts` implements `GET` and `PATCH` only (no `DELETE` handler exists), and `authenticated` holds `SELECT, INSERT, UPDATE` only (no `DELETE` privilege on `projects`).
-   - `GET /api/projects/[projectId]/sources`: Select saved `project_sources` rows for an owned project (`SELECT` is granted under RLS). **Stopped per P4.2 Section 10:** Standalone source writes (`POST` / `PATCH` on `/api/projects/[projectId]/sources`) remain stopped (`501 NOT_IMPLEMENTED` after validation/limit checks) because migrations `000006` and `000007` revoke `INSERT`/`UPDATE`/`DELETE` on `public.project_sources` from `authenticated` (allowing writes only via `claim_analysis_run()`), requiring a reviewed migration adding `SECURITY DEFINER` RPCs (`create_project_source`, `update_project_source`).
+   - `GET /api/projects/[projectId]/sources`: Select saved `project_sources` rows for an owned project (`SELECT` is granted under RLS).
+   - `POST /api/projects/[projectId]/sources` (**Completed in `P4.2.7` via Migration `000009`**): Validates & outer-trims input cleanly, delegates capacity (`10` sources / `180,000` chars) and deduplication to `supabase.rpc("create_project_source", ...)`, and returns `201` (`meta.replayed: false`) for newly created rows or `200` (`meta.replayed: true`) for idempotent replays.
+   - `PATCH /api/projects/[projectId]/sources` (**Completed in `P4.2.7` via Migration `000009`**): Verifies `(sourceId, projectId, ownerId)` ownership scope, rejects empty updates, passes only changed normalized fields to `supabase.rpc("update_project_source", ...)`, and enforces archived-project and analysis/evidence provenance immutability (`409 CONFLICT`).
 
 5. **API contracts:**
    - `GET /api/projects` extracts `projectId`, `status`, `page`, and `pageSize` from `url.searchParams` via `projectQuerySchema` and passes them to `src/services/project.service.ts`.
    - `POST /api/projects` returns `201` with mapped domain `Project`.
    - `GET/PATCH /api/projects/[projectId]` enforce route `projectId` UUID validation and domain `Project` response format (`PATCH` supports archiving via `status = 'archived'`).
+   - `POST/PATCH /api/projects/[projectId]/sources` implement source creation (`201` / `200` `meta.replayed: true`) and partial updates (`200`) with centralized DB error translation (`400`/`401`/`403`/`404`/`409`/`422`/`503`).
 
 6. **Acceptance criteria:**
    - Authenticated user can list, filter, paginate, create, inspect, update, and archive owned projects.
-   - Workspace `/projects` and `ProjectForm` persist and render live projects from Supabase.
+   - Authenticated developer can add, view, and update eligible client instruction sources via `create_project_source` and `update_project_source` RPCs (`201` created, `200` replay with `meta.replayed: true`, `200` partial update) while respecting archived/provenance immutability (`409 CONFLICT`) and cross-project scoping (`404 NOT_FOUND`).
+   - Workspace `/projects` and `ProjectWorkspaceShell` persist, upsert, inspect, and update projects and sources cleanly without duplicates or page reloads.
 
 7. **Unit tests:**
    - Row-to-domain mapper tests for `projects` and `project_sources`.
    - Route handler tests with mocked service verifying `projectQuerySchema` filters reach `ProjectService.listProjects`.
+   - Service, normalization, API route, and UI source-upsert tests covering `create_project_source`, `update_project_source`, full-capacity replay, provenance immutability, cross-project scoping, and RPC outage/unexpected-payload handling.
 
 8. **Integration tests:**
-   - Live CRUD against `ubgompdlvsubvhatafao` under an authenticated test user, verifying pagination, `status` filtering, and archival via `PATCH`.
+   - Live Migration `000009` DB behavioral/concurrency verification completed on `ubgompdlvsubvhatafao` (`P4.2.6`); mocked HTTP/RPC integration tests in `tests/integration/api-routes.test.ts` and `tests/unit/project-service.test.ts` (`P4.2.7`).
 
 9. **Security tests:**
-   - Cross-user `GET`, `PATCH` on another user's `projectId` returns `404 NOT_FOUND`; `POST` cannot spoof `owner_id` for another user; direct `DELETE` by `authenticated` is denied (`42501`).
+   - Cross-user `GET`, `PATCH` on another user's `projectId` returns `404 NOT_FOUND`; `POST` cannot spoof `owner_id` for another user; direct `DELETE` by `authenticated` is denied (`42501`); cross-project `sourceId` mutation returns `404 NOT_FOUND`.
 
 10. **Risks:**
     - `projects` `UPDATE` policy permits authenticated updates to columns unless restricted; accidental route acceptance of `readinessScore` in `PATCH` would desync readiness state unless explicitly excluded from `updateProjectInputSchema` and service update allowlist.
-    - Standalone client-instruction source persistence (`POST`/`PATCH` on `public.project_sources`) is blocked by `000006`/`000007` (`SELECT`-only table grants) until a reviewed `000009` `SECURITY DEFINER` RPC (`create_project_source` / `update_project_source`) is approved.
+    - Resolved in `P4.2.6` / `P4.2.7`: standalone `public.project_sources` writes (`POST`/`PATCH`) now execute exclusively through Migration `000009` `SECURITY DEFINER` RPCs (`create_project_source`, `update_project_source`) under authenticated SSR JWTs with zero direct table DML or `service_role` access.
 
 11. **Definition of done:**
-    - All `projects` endpoints pass unit, integration, and cross-tenant security checks; UI project creation/listing works end-to-end.
+    - **Completed (`P4.2` + `P4.2.7`):** All `projects` and `project_sources` endpoints, validations, UI workflows, and documentation pass `npm run verify`, `npm run build`, and `git diff --check`.
 
 ---
 

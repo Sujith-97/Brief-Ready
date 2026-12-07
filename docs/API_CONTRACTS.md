@@ -55,10 +55,49 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | :--- | :--- | :--- | :--- |
 | `/api/projects` | `GET`, `POST` | `projectQuerySchema`, `createProjectInputSchema` | Implemented (`P4.2`: paginated/filtered list without source text; project create) |
 | `/api/projects/[projectId]` | `GET`, `PATCH` | `uuidSchema`, `updateProjectInputSchema` | Implemented (`P4.2`: detail + saved `project_sources` hydration; metadata update & archive-only lifecycle) |
-| `/api/projects/[projectId]/sources` | `GET`, `POST`, `PATCH` | `uuidSchema`, `createProjectSourceInputSchema`, `updateProjectSourceInputSchema` | `GET` implemented (`P4.2` RLS `SELECT`); `POST`/`PATCH` validate limits then return `501 NOT_IMPLEMENTED` pending reviewed `000009` DB RPC |
+| `/api/projects/[projectId]/sources` | `GET`, `POST`, `PATCH` | `uuidSchema`, `createProjectSourceInputSchema`, `updateProjectSourceInputSchema` | Implemented (`P4.2.7`: `GET` RLS `SELECT`; `POST` via `create_project_source` RPC returning `201` or `200` `meta.replayed: true`; `PATCH` via project-scoped `update_project_source` RPC) |
 | `/api/analysis` | `POST` | `runAnalysisPayloadSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/requirements` | `GET`, `PATCH` | `uuidSchema`, `requirementApprovalActionSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/clarifications` | `GET`, `POST`, `PATCH` | `createClarificationQuestionInputSchema`, `submitClarificationResponseInputSchema`, `reviewClarificationResponseInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/brief` | `GET`, `POST`, `PATCH` | `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/tasks` | `GET`, `POST`, `PATCH` | `createChecklistTaskInputSchema`, `updateChecklistTaskInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/readiness` | `GET`, `POST` | `uuidSchema`, `readinessRequestSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
+
+---
+
+## Project Source Contracts (`/api/projects/[projectId]/sources`)
+
+All requests require an authenticated Supabase SSR session (`401 UNAUTHORIZED` otherwise) and valid UUID `projectId` route parameter (`400 VALIDATION_ERROR` otherwise). Cross-user or cross-project lookups return `404 NOT_FOUND`.
+
+### `GET /api/projects/[projectId]/sources`
+
+- **Response (`200 OK`):** `{ ok: true, data: { sources: ProjectSource[] }, meta: { requestId, timestamp } }`
+
+### `POST /api/projects/[projectId]/sources`
+
+- **Request Body:**
+  - `sourceType`: `"transcript" | "document" | "email" | "note"`
+  - `sourceLabel`: trimmed non-empty string (`1..140` chars)
+  - `rawText`: outer-trimmed string (`20..50,000` chars; internal whitespace and line breaks preserved)
+- **Responses:**
+  - **Created (`201 Created`):** `{ ok: true, data: { source: ProjectSource }, meta: { requestId, timestamp, replayed: false } }`
+  - **Idempotent Replay (`200 OK`):** `{ ok: true, data: { source: ProjectSource }, meta: { requestId, timestamp, replayed: true } }` (replays identically even when project capacity is full)
+- **Failure Statuses:**
+  - `400 VALIDATION_ERROR` — invalid `projectId`, `sourceType`, `sourceLabel`, or `rawText` bounds
+  - `404 NOT_FOUND` — project does not exist or is not owned by the caller
+  - `409 CONFLICT` — project is `archived`
+  - `422 UNPROCESSABLE_ENTITY` — new distinct source exceeds `10`-source or `180,000`-character project limit
+
+### `PATCH /api/projects/[projectId]/sources`
+
+- **Request Body (partial update; at least one update field required):**
+  - `sourceId`: UUID of target source belonging to `[projectId]`
+  - `sourceType?`: `"transcript" | "document" | "email" | "note"`
+  - `sourceLabel?`: trimmed non-empty string (`1..140` chars)
+  - `rawText?`: outer-trimmed string (`20..50,000` chars; internal whitespace and line breaks preserved)
+- **Response (`200 OK`):** `{ ok: true, data: { source: ProjectSource }, meta: { requestId, timestamp } }`
+- **Failure Statuses:**
+  - `400 VALIDATION_ERROR` — empty update (`no fields provided`) or field validation error
+  - `404 NOT_FOUND` — source does not exist, is not owned by caller, or belongs to a different project than `[projectId]`
+  - `409 CONFLICT` — project is `archived`, duplicate source tuple collides with another project source, or source is already referenced by `analysis_run_sources` / `requirement_evidence` (provenance immutable)
+  - `422 UNPROCESSABLE_ENTITY` — updated `rawText` exceeds the `180,000`-character project aggregate limit

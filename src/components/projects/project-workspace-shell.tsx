@@ -4,13 +4,18 @@ import * as React from "react";
 import {
   Archive,
   CheckSquare,
+  Eye,
+  EyeOff,
   FileText,
   Layers,
   ListChecks,
+  Lock,
   MessageCircleQuestion,
+  Pencil,
   PlusCircle,
   Save,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { EmptyState } from "@/components/layout/empty-state";
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
@@ -31,10 +36,13 @@ import {
   CLIENT_INSTRUCTION_SOURCE_TYPES,
   MAX_AGGREGATE_SOURCE_TEXT_LENGTH,
   MAX_ANALYSIS_SOURCES,
+  MAX_SOURCE_TEXT_LENGTH,
   checkProjectSourceLimits,
   createProjectSourceInputSchema,
+  normalizeSourceText,
   runAnalysisRequestSchema,
   updateProjectInputSchema,
+  updateProjectSourceInputSchema,
 } from "@/lib/validation";
 import type {
   ClientInstructionSourceType,
@@ -43,6 +51,13 @@ import type {
   ProjectSource,
   ProjectStatus,
 } from "@/types";
+import {
+  buildPartialSourceUpdatePayload,
+  findMatchingExistingSource,
+  formatProvenanceImmutabilityNotice,
+  isProvenanceImmutabilityError,
+  upsertProjectSource,
+} from "./source-helpers";
 
 type WorkspaceTab =
   | "overview"
@@ -88,6 +103,21 @@ function createAnalysisIdempotencyKey(): string {
   return `analysis-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+interface ApiErrorEnvelope {
+  message?: string;
+  details?: {
+    issues?: Array<{ message?: string }>;
+  };
+}
+
+function extractApiErrorMessage(
+  error: ApiErrorEnvelope | undefined,
+  fallback: string,
+): string {
+  const specificIssue = error?.details?.issues?.[0]?.message;
+  return specificIssue ?? error?.message ?? fallback;
+}
+
 export interface ProjectWorkspaceShellProps {
   projectId: string;
 }
@@ -115,7 +145,7 @@ export function ProjectWorkspaceShell({
     message: string;
   } | null>(null);
 
-  // Standalone source addition state (persisting gated by reviewed DB migration)
+  // Standalone source management state (persisted via Migration 000009 RPCs)
   const [newSourceType, setNewSourceType] =
     React.useState<ClientInstructionSourceType>("document");
   const [newSourceLabel, setNewSourceLabel] = React.useState("");
@@ -125,6 +155,28 @@ export function ProjectWorkspaceShell({
     type: "error" | "info";
     message: string;
   } | null>(null);
+  const [sourceListFeedback, setSourceListFeedback] = React.useState<{
+    type: "error" | "info";
+    message: string;
+  } | null>(null);
+  const [expandedSourceId, setExpandedSourceId] = React.useState<string | null>(
+    null,
+  );
+  const [editingSourceId, setEditingSourceId] = React.useState<string | null>(
+    null,
+  );
+  const [editSourceType, setEditSourceType] =
+    React.useState<ClientInstructionSourceType>("document");
+  const [editSourceLabel, setEditSourceLabel] = React.useState("");
+  const [editSourceText, setEditSourceText] = React.useState("");
+  const [updatingSource, setUpdatingSource] = React.useState(false);
+  const [editSourceFeedback, setEditSourceFeedback] = React.useState<{
+    type: "error" | "info";
+    message: string;
+  } | null>(null);
+  const [lockedSourceIds, setLockedSourceIds] = React.useState<
+    Record<string, true>
+  >({});
 
   // Starter analysis trigger state
   const [sourceText, setSourceText] = React.useState("");
@@ -145,6 +197,12 @@ export function ProjectWorkspaceShell({
     setEditClientName(detail.project.clientName ?? "");
     setEditSummary(detail.project.summary);
     setEditRawInputText(detail.project.rawInputText);
+    setExpandedSourceId(null);
+    setEditingSourceId(null);
+    setEditSourceFeedback(null);
+    setSourceFeedback(null);
+    setSourceListFeedback(null);
+    setLockedSourceIds({});
   }, []);
 
   React.useEffect(() => {
@@ -331,13 +389,16 @@ export function ProjectWorkspaceShell({
       return;
     }
 
-    const limitCheck = checkProjectSourceLimits(sources, parsed.data.rawText);
-    if (!limitCheck.ok) {
-      setSourceFeedback({
-        type: "error",
-        message: limitCheck.reason,
-      });
-      return;
+    const matchingExisting = findMatchingExistingSource(sources, parsed.data);
+    if (!matchingExisting) {
+      const limitCheck = checkProjectSourceLimits(sources, parsed.data.rawText);
+      if (!limitCheck.ok) {
+        setSourceFeedback({
+          type: "error",
+          message: limitCheck.reason,
+        });
+        return;
+      }
     }
 
     setSavingSource(true);
@@ -354,25 +415,31 @@ export function ProjectWorkspaceShell({
       const payload = (await response.json()) as {
         ok: boolean;
         data?: { source?: ProjectSource };
-        error?: { message?: string };
+        meta?: { replayed?: boolean };
+        error?: ApiErrorEnvelope;
       };
 
       if (!response.ok || !payload.ok || !payload.data?.source) {
         setSourceFeedback({
-          type: response.status === 501 ? "info" : "error",
-          message:
-            payload.error?.message ??
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
             `Source creation returned HTTP ${response.status}.`,
+          ),
         });
         return;
       }
 
-      setSources((prev) => [payload.data!.source!, ...prev]);
+      const isReplayed =
+        payload.meta?.replayed === true || response.status === 200;
+      setSources((prev) => upsertProjectSource(prev, payload.data!.source!));
       setNewSourceLabel("");
       setNewSourceText("");
       setSourceFeedback({
         type: "info",
-        message: "Client instruction source saved.",
+        message: isReplayed
+          ? "Matching client instruction source already exists; existing saved source loaded without creating a duplicate."
+          : "Client instruction source saved.",
       });
     } catch {
       setSourceFeedback({
@@ -381,6 +448,139 @@ export function ProjectWorkspaceShell({
       });
     } finally {
       setSavingSource(false);
+    }
+  };
+
+  const handleStartEditSource = (source: ProjectSource) => {
+    if (
+      isArchived ||
+      source.sourceType === "clarification" ||
+      lockedSourceIds[source.id]
+    ) {
+      return;
+    }
+
+    setEditingSourceId(source.id);
+    setEditSourceType(source.sourceType);
+    setEditSourceLabel(source.sourceLabel);
+    setEditSourceText(source.rawText);
+    setEditSourceFeedback(null);
+    setSourceFeedback(null);
+    setSourceListFeedback(null);
+  };
+
+  const handleCancelEditSource = () => {
+    setEditingSourceId(null);
+    setEditSourceFeedback(null);
+  };
+
+  const handleSaveSourceEdit = async (
+    event: React.FormEvent,
+    originalSource: ProjectSource,
+  ) => {
+    event.preventDefault();
+    if (isArchived || lockedSourceIds[originalSource.id]) return;
+    setEditSourceFeedback(null);
+    setSourceFeedback(null);
+    setSourceListFeedback(null);
+
+    const partial = buildPartialSourceUpdatePayload(originalSource, {
+      sourceType: editSourceType,
+      sourceLabel: editSourceLabel,
+      rawText: editSourceText,
+    });
+
+    if (!partial.hasChanges) {
+      setEditSourceFeedback({
+        type: "error",
+        message: "Modify at least one source field before saving.",
+      });
+      return;
+    }
+
+    const parsed = updateProjectSourceInputSchema.safeParse({
+      ...partial.payload,
+      projectId,
+    });
+
+    if (!parsed.success) {
+      setEditSourceFeedback({
+        type: "error",
+        message:
+          parsed.error.issues[0]?.message ??
+          "Check source type, label, and text fields before saving.",
+      });
+      return;
+    }
+
+    if (parsed.data.rawText !== undefined) {
+      const limitCheck = checkProjectSourceLimits(
+        sources,
+        parsed.data.rawText,
+        originalSource.id,
+      );
+      if (!limitCheck.ok) {
+        setEditSourceFeedback({
+          type: "error",
+          message: limitCheck.reason,
+        });
+        return;
+      }
+    }
+
+    setUpdatingSource(true);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/sources`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(partial.payload),
+      });
+      const payload = (await response.json()) as {
+        ok: boolean;
+        data?: { source?: ProjectSource };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.source) {
+        const message = extractApiErrorMessage(
+          payload.error,
+          `Source update returned HTTP ${response.status}.`,
+        );
+
+        if (isProvenanceImmutabilityError(response.status, message)) {
+          setLockedSourceIds((prev) => ({
+            ...prev,
+            [originalSource.id]: true,
+          }));
+          setEditSourceFeedback({
+            type: "error",
+            message: formatProvenanceImmutabilityNotice(message),
+          });
+          return;
+        }
+
+        setEditSourceFeedback({
+          type: "error",
+          message,
+        });
+        return;
+      }
+
+      const updatedSource = payload.data.source;
+      setSources((prev) => upsertProjectSource(prev, updatedSource));
+      setEditingSourceId(null);
+      setEditSourceFeedback(null);
+      setSourceListFeedback({
+        type: "info",
+        message: `Updated "${updatedSource.sourceLabel}".`,
+      });
+    } catch {
+      setEditSourceFeedback({
+        type: "error",
+        message: "Failed to reach project sources endpoint.",
+      });
+    } finally {
+      setUpdatingSource(false);
     }
   };
 
@@ -683,7 +883,19 @@ export function ProjectWorkspaceShell({
                   <code className="font-mono text-xs">public.project_sources</code>.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-3">
+                {sourceListFeedback ? (
+                  <p
+                    role="status"
+                    className={`rounded-md border px-3 py-2 text-xs ${
+                      sourceListFeedback.type === "error"
+                        ? "border-red-200 bg-red-50 text-red-800"
+                        : "border-blue-200 bg-blue-50 text-blue-800"
+                    }`}
+                  >
+                    {sourceListFeedback.message}
+                  </p>
+                ) : null}
                 {loadingProject ? (
                   <p className="text-xs text-muted-foreground">
                     Loading saved sources...
@@ -694,27 +906,235 @@ export function ProjectWorkspaceShell({
                   </p>
                 ) : (
                   <ul className="space-y-3">
-                    {sources.map((source) => (
-                      <li
-                        key={source.id}
-                        className="rounded-md border border-border p-3 space-y-1.5 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-medium text-foreground">
-                            {source.sourceLabel}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <Badge variant="outline">{source.sourceType}</Badge>
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              {source.charCount.toLocaleString()} chars
+                    {sources.map((source) => {
+                      const isExpanded = expandedSourceId === source.id;
+                      const isEditing = editingSourceId === source.id;
+                      const isProvenanceLocked =
+                        Boolean(lockedSourceIds[source.id]) ||
+                        source.sourceType === "clarification";
+
+                      return (
+                        <li
+                          key={source.id}
+                          className="rounded-md border border-border p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium text-foreground">
+                              {source.sourceLabel}
                             </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="outline">{source.sourceType}</Badge>
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                {source.charCount.toLocaleString()} chars
+                              </span>
+                              {isProvenanceLocked ? (
+                                <Badge variant="warning" className="gap-1">
+                                  <Lock className="h-3 w-3" />
+                                  <span>Analyzed · Read-only</span>
+                                </Badge>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
-                        <p className="whitespace-pre-wrap text-muted-foreground line-clamp-4">
-                          {source.rawText}
-                        </p>
-                      </li>
-                    ))}
+
+                          {isEditing ? (
+                            <form
+                              onSubmit={(e) => void handleSaveSourceEdit(e, source)}
+                              className="space-y-3 rounded-md border border-border bg-muted/30 p-3"
+                            >
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div className="space-y-1">
+                                  <Label htmlFor={`edit-source-type-${source.id}`}>
+                                    Source Type
+                                  </Label>
+                                  <select
+                                    id={`edit-source-type-${source.id}`}
+                                    value={editSourceType}
+                                    disabled={
+                                      isArchived ||
+                                      updatingSource ||
+                                      Boolean(lockedSourceIds[source.id])
+                                    }
+                                    onChange={(e) =>
+                                      setEditSourceType(
+                                        e.target.value as ClientInstructionSourceType,
+                                      )
+                                    }
+                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs"
+                                  >
+                                    {CLIENT_INSTRUCTION_SOURCE_TYPES.map((type) => (
+                                      <option key={type} value={type}>
+                                        {type}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="space-y-1">
+                                  <Label htmlFor={`edit-source-label-${source.id}`}>
+                                    Source Label
+                                  </Label>
+                                  <Input
+                                    id={`edit-source-label-${source.id}`}
+                                    value={editSourceLabel}
+                                    disabled={
+                                      isArchived ||
+                                      updatingSource ||
+                                      Boolean(lockedSourceIds[source.id])
+                                    }
+                                    onChange={(e) => setEditSourceLabel(e.target.value)}
+                                  />
+                                </div>
+                              </div>
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <Label htmlFor={`edit-source-text-${source.id}`}>
+                                    Source Text
+                                  </Label>
+                                  <span className="font-mono text-[11px] text-muted-foreground">
+                                    {normalizeSourceText(editSourceText).length.toLocaleString()}{" "}
+                                    / {MAX_SOURCE_TEXT_LENGTH.toLocaleString()} chars
+                                  </span>
+                                </div>
+                                <Textarea
+                                  id={`edit-source-text-${source.id}`}
+                                  value={editSourceText}
+                                  disabled={
+                                    isArchived ||
+                                    updatingSource ||
+                                    Boolean(lockedSourceIds[source.id])
+                                  }
+                                  onChange={(e) => setEditSourceText(e.target.value)}
+                                  className="min-h-28"
+                                />
+                              </div>
+
+                              {editSourceFeedback ? (
+                                <p
+                                  role="status"
+                                  className={`rounded-md border px-3 py-2 text-xs ${
+                                    editSourceFeedback.type === "error"
+                                      ? "border-red-200 bg-red-50 text-red-800"
+                                      : "border-blue-200 bg-blue-50 text-blue-800"
+                                  }`}
+                                >
+                                  {editSourceFeedback.message}
+                                </p>
+                              ) : null}
+
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={updatingSource}
+                                  onClick={handleCancelEditSource}
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                  <span>Cancel</span>
+                                </Button>
+                                <Button
+                                  type="submit"
+                                  size="sm"
+                                  disabled={
+                                    isArchived ||
+                                    updatingSource ||
+                                    Boolean(lockedSourceIds[source.id])
+                                  }
+                                >
+                                  <Save className="h-3.5 w-3.5" />
+                                  <span>
+                                    {updatingSource ? "Saving..." : "Save Changes"}
+                                  </span>
+                                </Button>
+                              </div>
+                            </form>
+                          ) : (
+                            <>
+                              <p
+                                className={`whitespace-pre-wrap text-muted-foreground ${
+                                  isExpanded ? "" : "line-clamp-4"
+                                }`}
+                              >
+                                {source.rawText}
+                              </p>
+                              {isExpanded ? (
+                                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 rounded-md border border-border bg-muted/30 p-2 text-[11px] text-muted-foreground">
+                                  <div>
+                                    <dt className="font-medium text-foreground inline">
+                                      Source ID:{" "}
+                                    </dt>
+                                    <dd className="inline font-mono break-all">
+                                      {source.id}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="font-medium text-foreground inline">
+                                      Content Hash:{" "}
+                                    </dt>
+                                    <dd className="inline font-mono break-all">
+                                      {source.contentHash}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="font-medium text-foreground inline">
+                                      Created:{" "}
+                                    </dt>
+                                    <dd className="inline font-mono">
+                                      {source.createdAt}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="font-medium text-foreground inline">
+                                      Updated:{" "}
+                                    </dt>
+                                    <dd className="inline font-mono">
+                                      {source.updatedAt}
+                                    </dd>
+                                  </div>
+                                </dl>
+                              ) : null}
+                            </>
+                          )}
+
+                          {!isEditing ? (
+                            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  setExpandedSourceId((prev) =>
+                                    prev === source.id ? null : source.id,
+                                  )
+                                }
+                              >
+                                {isExpanded ? (
+                                  <EyeOff className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Eye className="h-3.5 w-3.5" />
+                                )}
+                                <span>
+                                  {isExpanded ? "Hide Details" : "View Details"}
+                                </span>
+                              </Button>
+                              {!isArchived ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isProvenanceLocked}
+                                  onClick={() => handleStartEditSource(source)}
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                  <span>
+                                    {isProvenanceLocked ? "Locked" : "Edit"}
+                                  </span>
+                                </Button>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </CardContent>
@@ -760,7 +1180,13 @@ export function ProjectWorkspaceShell({
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="source-raw-text">Source Text</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="source-raw-text">Source Text</Label>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {normalizeSourceText(newSourceText).length.toLocaleString()}{" "}
+                        / {MAX_SOURCE_TEXT_LENGTH.toLocaleString()} chars
+                      </span>
+                    </div>
                     <Textarea
                       id="source-raw-text"
                       value={newSourceText}
