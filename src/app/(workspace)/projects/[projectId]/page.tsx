@@ -1,33 +1,26 @@
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
-import { PageHeader } from "@/components/layout/page-header";
 import { ProjectWorkspaceShell } from "@/components/projects/project-workspace-shell";
-import { Button } from "@/components/ui/button";
+import { loadProjectOverviewData } from "@/lib/projects/load-project-overview";
+
+export const dynamic = "force-dynamic";
 
 interface ProjectWorkspacePageProps {
   params: Promise<{ projectId: string }>;
+  searchParams: Promise<{ tab?: string; req?: string }>;
 }
 
 export default async function ProjectWorkspacePage({
   params,
+  searchParams,
 }: ProjectWorkspacePageProps) {
-  const { projectId } = await params;
+  const [{ projectId }, query] = await Promise.all([params, searchParams]);
+  const overview = await loadProjectOverviewData(projectId);
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Project Workspace"
-        description={`Workspace shell for project ${projectId}.`}
-        actions={
-          <Button asChild variant="outline" size="sm">
-            <Link href="/projects">
-              <ArrowLeft className="h-4 w-4" />
-              <span>All Projects</span>
-            </Link>
-          </Button>
-        }
-      />
-      <ProjectWorkspaceShell projectId={projectId} />
-    </div>
+    <ProjectWorkspaceShell
+      projectId={projectId}
+      overview={overview}
+      initialTab={query.tab}
+      initialRequirementId={query.req}
+    />
   );
 }

@@ -19,9 +19,10 @@ export async function GET(request: Request) {
     const auth = await requireAuthenticatedUser();
     if (!auth.ok) return auth.response;
 
-    const projects = await projectService.listProjects({
-      userId: auth.user.id,
-    });
+    const projects = await projectService.listProjects(
+      { userId: auth.user.id },
+      queryResult.data,
+    );
     return apiSuccess({ projects });
   } catch (error) {
     return handleRouteError(error);

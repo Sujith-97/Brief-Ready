@@ -1,16 +1,19 @@
 import { AppShell } from "@/components/layout/app-shell";
-import { getPublicEnv } from "@/lib/env";
+import { getAuthenticatedUser } from "@/lib/auth/session";
+import { toUserProfileSummary } from "@/lib/auth/user-profile";
 
-export default function WorkspaceLayout({
+export const dynamic = "force-dynamic";
+
+export default async function WorkspaceLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const { isSupabaseConfigured } = getPublicEnv();
+  const authResult = await getAuthenticatedUser();
+  const user =
+    authResult.status === "authenticated"
+      ? toUserProfileSummary(authResult.user)
+      : null;
 
-  return (
-    <AppShell isSupabaseConfigured={isSupabaseConfigured}>
-      {children}
-    </AppShell>
-  );
+  return <AppShell user={user}>{children}</AppShell>;
 }

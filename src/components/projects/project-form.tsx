@@ -1,35 +1,54 @@
 "use client";
 
 import * as React from "react";
-import { AlertCircle, FolderPlus } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  FileText,
+  FolderPlus,
+  Loader2,
+  Sparkles,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { Textarea } from "@/components/ui/textarea";
 import { createProjectInputSchema } from "@/lib/validation";
 
+interface FieldErrors {
+  name?: string;
+  clientName?: string;
+  summary?: string;
+  rawInputText?: string;
+}
+
 export function ProjectForm() {
+  const router = useRouter();
   const [name, setName] = React.useState("");
   const [clientName, setClientName] = React.useState("");
   const [summary, setSummary] = React.useState("");
   const [rawInputText, setRawInputText] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
+  const [fieldErrors, setFieldErrors] = React.useState<FieldErrors>({});
   const [feedback, setFeedback] = React.useState<{
-    type: "error" | "info";
+    type: "error" | "success";
     message: string;
   } | null>(null);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (submitting) return;
+
     setFeedback(null);
+    setFieldErrors({});
 
     const parsed = createProjectInputSchema.safeParse({
       name,
@@ -39,9 +58,25 @@ export function ProjectForm() {
     });
 
     if (!parsed.success) {
+      const nextErrors: FieldErrors = {};
+      for (const issue of parsed.error.issues) {
+        const key = issue.path[0];
+        if (key === "name" && !nextErrors.name) {
+          nextErrors.name = "Please enter a project name (up to 140 characters).";
+        } else if (key === "clientName" && !nextErrors.clientName) {
+          nextErrors.clientName = issue.message;
+        } else if (key === "summary" && !nextErrors.summary) {
+          nextErrors.summary = issue.message;
+        } else if (key === "rawInputText" && !nextErrors.rawInputText) {
+          nextErrors.rawInputText = issue.message;
+        }
+      }
+      setFieldErrors(nextErrors);
       setFeedback({
         type: "error",
-        message: parsed.error.issues[0]?.message ?? "Check required fields.",
+        message:
+          parsed.error.issues[0]?.message ??
+          "Please review the highlighted fields before continuing.",
       });
       return;
     }
@@ -53,8 +88,10 @@ export function ProjectForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(parsed.data),
       });
+
       const payload = (await response.json()) as {
         ok: boolean;
+        data?: { project?: { id: string } };
         error?: {
           code?: string;
           message?: string;
@@ -65,23 +102,32 @@ export function ProjectForm() {
       if (!response.ok || !payload.ok) {
         const specificIssue = payload.error?.details?.issues?.[0]?.message;
         setFeedback({
-          type: response.status === 501 ? "info" : "error",
+          type: "error",
           message:
             specificIssue ??
             payload.error?.message ??
-            `Request returned HTTP ${response.status}.`,
+            "Unable to create project right now. Please try again.",
         });
         return;
       }
 
+      const createdId = payload.data?.project?.id;
       setFeedback({
-        type: "info",
-        message: "Project created.",
+        type: "success",
+        message: "Project created. Opening workspace...",
       });
+
+      if (createdId) {
+        router.push(`/projects/${createdId}`);
+        router.refresh();
+      } else {
+        router.push("/projects");
+        router.refresh();
+      }
     } catch {
       setFeedback({
         type: "error",
-        message: "Unable to reach /api/projects.",
+        message: "Unable to reach the server. Please check your connection and try again.",
       });
     } finally {
       setSubmitting(false);
@@ -89,83 +135,147 @@ export function ProjectForm() {
   };
 
   return (
-    <Card>
-      <form onSubmit={(e) => void handleSubmit(e)}>
-        <CardHeader>
-          <CardTitle>Create Project Workspace</CardTitle>
-          <CardDescription>
-            Validated client-side and server-side with Zod before calling{" "}
-            <code className="font-mono text-xs">/api/projects</code>.
-          </CardDescription>
+    <form
+      onSubmit={(e) => void handleSubmit(e)}
+      noValidate
+      className="max-w-3xl space-y-6"
+    >
+      {/* Section 1: Project Details */}
+      <Card>
+        <CardHeader className="pb-4">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+              <FileText className="h-4 w-4" />
+            </span>
+            <div>
+              <CardTitle className="text-base">Project Details</CardTitle>
+              <CardDescription>
+                Basic information to identify and organize this project.
+              </CardDescription>
+            </div>
+          </div>
         </CardHeader>
 
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="project-name">Project Name</Label>
+              <Label htmlFor="project-name">
+                Project Name <span className="text-red-600">*</span>
+              </Label>
               <Input
                 id="project-name"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., Acme Client Portal Round 2"
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (fieldErrors.name) {
+                    setFieldErrors((prev) => ({ ...prev, name: undefined }));
+                  }
+                }}
+                placeholder="e.g., Acme Client Portal"
+                aria-invalid={Boolean(fieldErrors.name)}
                 required
               />
+              {fieldErrors.name ? (
+                <p className="text-xs text-red-600">{fieldErrors.name}</p>
+              ) : null}
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="client-name">Client / Stakeholder (Optional)</Label>
+              <Label htmlFor="client-name">Client / Stakeholder</Label>
               <Input
                 id="client-name"
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
                 placeholder="e.g., Acme Corp"
+                aria-invalid={Boolean(fieldErrors.clientName)}
               />
+              {fieldErrors.clientName ? (
+                <p className="text-xs text-red-600">{fieldErrors.clientName}</p>
+              ) : null}
             </div>
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="project-summary">Short Summary</Label>
+            <Label htmlFor="project-summary">Project Description</Label>
             <Input
               id="project-summary"
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              placeholder="High-level objective or scope note"
+              placeholder="Brief summary of project scope and goals"
+              aria-invalid={Boolean(fieldErrors.summary)}
             />
+            {fieldErrors.summary ? (
+              <p className="text-xs text-red-600">{fieldErrors.summary}</p>
+            ) : null}
           </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="raw-input">Discovery Notes / Client Brief</Label>
-            <Textarea
-              id="raw-input"
-              value={rawInputText}
-              onChange={(e) => setRawInputText(e.target.value)}
-              placeholder="Paste discovery call transcripts, emails, or client requirements..."
-              className="min-h-36"
-            />
-          </div>
-
-          {feedback ? (
-            <div
-              role="status"
-              className={`flex items-start gap-2 rounded-md border p-3 text-xs ${
-                feedback.type === "error"
-                  ? "border-red-200 bg-red-50 text-red-800"
-                  : "border-blue-200 bg-blue-50 text-blue-800"
-              }`}
-            >
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{feedback.message}</span>
-            </div>
-          ) : null}
         </CardContent>
+      </Card>
 
-        <CardFooter className="border-t border-border pt-4 justify-end">
-          <Button type="submit" disabled={submitting}>
-            <FolderPlus className="h-4 w-4" />
-            <span>{submitting ? "Submitting..." : "Create Project"}</span>
-          </Button>
-        </CardFooter>
-      </form>
-    </Card>
+      {/* Section 2: Client Requirements */}
+      <Card>
+        <CardHeader className="pb-4">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-violet-50 text-violet-600">
+              <Sparkles className="h-4 w-4" />
+            </span>
+            <div>
+              <CardTitle className="text-base">Client Requirements</CardTitle>
+              <CardDescription>
+                BriefReady uses these instructions to identify project requirements and missing information.
+              </CardDescription>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-3">
+          <Label htmlFor="raw-input" className="sr-only">
+            Client Requirements
+          </Label>
+          <Textarea
+            id="raw-input"
+            value={rawInputText}
+            onChange={(e) => setRawInputText(e.target.value)}
+            placeholder="Paste your client's project requirements here. Include the expected functionality, objectives, features and any other relevant details."
+            className="min-h-52 leading-relaxed"
+            aria-invalid={Boolean(fieldErrors.rawInputText)}
+          />
+          {fieldErrors.rawInputText ? (
+            <p className="text-xs text-red-600">{fieldErrors.rawInputText}</p>
+          ) : null}
+          <p className="text-xs text-muted-foreground">
+            You can also add or analyze additional notes after opening the project workspace.
+          </p>
+        </CardContent>
+      </Card>
+
+      {/* Feedback Banner */}
+      {feedback ? (
+        <StatusBanner
+          variant={feedback.type}
+          message={feedback.message}
+          onDismiss={() => setFeedback(null)}
+        />
+      ) : null}
+
+      {/* Section 3: Form Actions */}
+      <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+        <Button asChild type="button" variant="outline" disabled={submitting}>
+          <Link href="/projects">Cancel</Link>
+        </Button>
+        <Button type="submit" disabled={submitting}>
+          {submitting ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Creating Project...</span>
+            </>
+          ) : (
+            <>
+              <FolderPlus className="h-4 w-4" />
+              <span>Create Project</span>
+            </>
+          )}
+        </Button>
+      </div>
+    </form>
   );
 }

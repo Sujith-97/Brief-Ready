@@ -160,7 +160,7 @@ export function ClarificationCard({
             <Textarea
               value={draftResponse}
               onChange={(event) => setDraftResponse(event.target.value)}
-              placeholder="Record stakeholder answer (will enter pending_review for developer sign-off)..."
+              placeholder="Record the client or stakeholder response..."
               className="min-h-20 text-xs"
             />
             <div className="flex items-center gap-2">

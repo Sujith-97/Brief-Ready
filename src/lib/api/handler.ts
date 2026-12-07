@@ -12,10 +12,16 @@ import type { ApiErrorResponse } from "@/types";
 
 export function handleRouteError(error: unknown): NextResponse<ApiErrorResponse> {
   if (error instanceof NotImplementedServiceError) {
-    return apiNotImplemented(error.message.replace(/ is not yet implemented\.$/, ""), {
-      module: error.moduleName,
-      todo: error.todo,
-    });
+    const isProd = process.env.NODE_ENV === "production";
+    return apiNotImplemented(
+      error.message.replace(/ is not yet implemented\.$/, ""),
+      isProd
+        ? undefined
+        : {
+            module: error.moduleName,
+            todo: error.todo,
+          },
+    );
   }
 
   if (error instanceof DomainInvariantError) {

@@ -1,15 +1,31 @@
 import Link from "next/link";
-import { FolderKanban, PlusCircle } from "lucide-react";
-import { EmptyState } from "@/components/layout/empty-state";
+import { PlusCircle } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
+import { ProjectsDirectory } from "@/components/projects/projects-directory";
 import { Button } from "@/components/ui/button";
+import { loadProjectsListData } from "@/lib/projects/load-projects-list";
 
-export default function ProjectsPage() {
+export const dynamic = "force-dynamic";
+
+interface ProjectsPageProps {
+  searchParams: Promise<{ view?: string; q?: string }>;
+}
+
+export default async function ProjectsPage({ searchParams }: ProjectsPageProps) {
+  const params = await searchParams;
+  const view =
+    params.view === "active" || params.view === "completed"
+      ? params.view
+      : "all";
+  const query = params.q?.trim() ?? "";
+
+  const data = await loadProjectsListData();
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Projects"
-        description="Manage client engagements, source materials, requirement reviews, and readiness status."
+        description="Search, filter, and manage client project workspaces and readiness progress."
         actions={
           <Button asChild>
             <Link href="/projects/new">
@@ -20,22 +36,11 @@ export default function ProjectsPage() {
         }
       />
 
-      <EmptyState
-        icon={FolderKanban}
-        title="No projects available"
-        description="Projects created via Supabase persistence will list here. You can start a new project or preview the dynamic project workspace route."
-        action={
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <Button asChild>
-              <Link href="/projects/new">Create New Project</Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link href="/projects/00000000-0000-0000-0000-000000000000">
-                Open Workspace Shell
-              </Link>
-            </Button>
-          </div>
-        }
+      <ProjectsDirectory
+        items={data.items}
+        initialView={view}
+        initialQuery={query}
+        authStatus={data.authStatus}
       />
     </div>
   );

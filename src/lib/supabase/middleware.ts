@@ -1,34 +1,19 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { getPublicEnv } from "@/lib/env";
 import type { Database } from "@/types";
-
-function readPublicSupabaseConfig() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
-
-  if (
-    !url ||
-    !anonKey ||
-    url.startsWith("your-") ||
-    anonKey.startsWith("your-")
-  ) {
-    return null;
-  }
-
-  return { url, anonKey };
-}
 
 export async function updateSupabaseSession(request: NextRequest) {
   let response = NextResponse.next({
     request,
   });
 
-  const config = readPublicSupabaseConfig();
-  if (!config) {
+  const { supabaseUrl, supabaseAnonKey, isSupabaseConfigured } = getPublicEnv();
+  if (!isSupabaseConfigured || !supabaseUrl || !supabaseAnonKey) {
     return response;
   }
 
-  const supabase = createServerClient<Database>(config.url, config.anonKey, {
+  const supabase = createServerClient<Database>(supabaseUrl, supabaseAnonKey, {
     cookies: {
       getAll() {
         return request.cookies.getAll();
