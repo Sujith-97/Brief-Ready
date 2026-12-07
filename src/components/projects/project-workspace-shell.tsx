@@ -4,7 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Building2,
@@ -39,8 +38,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CircularProgress, ProgressBar } from "@/components/ui/progress";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { Textarea } from "@/components/ui/textarea";
 import type { ProjectOverviewData } from "@/lib/projects/load-project-overview";
+import { formatShortDate as formatDate } from "@/lib/ui/formatters";
 import { cn } from "@/lib/utils";
 import {
   runAnalysisRequestSchema,
@@ -114,16 +115,6 @@ const VALID_TABS: WorkspaceTab[] = [
   "checklist",
   "readiness",
 ];
-
-function formatDate(isoDate: string): string {
-  const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
-}
 
 function computePercentage(part: number | null, total: number | null): number | null {
   if (part === null || total === null || total === 0) return null;
@@ -535,7 +526,7 @@ export function ProjectWorkspaceShell({
       {/* Section 4: Workspace Navigation */}
       <nav
         aria-label="Project workspace modules"
-        className="flex items-center gap-1.5 overflow-x-auto border-b border-border pb-2 print:hidden"
+        className="flex items-center gap-1.5 overflow-x-auto border-b border-border pb-2.5 -mx-1 px-1 print:hidden"
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -674,20 +665,11 @@ export function ProjectWorkspaceShell({
                     className="min-h-40 leading-relaxed"
                   />
                   {analysisFeedback ? (
-                    <div
-                      role="status"
-                      className={cn(
-                        "flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs",
-                        analysisFeedback.type === "error"
-                          ? "border-red-200 bg-red-50 text-red-800"
-                          : analysisFeedback.type === "success"
-                            ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                            : "border-indigo-200 bg-indigo-50 text-indigo-800",
-                      )}
-                    >
-                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                      <span>{analysisFeedback.message}</span>
-                    </div>
+                    <StatusBanner
+                      variant={analysisFeedback.type}
+                      message={analysisFeedback.message}
+                      onDismiss={() => setAnalysisFeedback(null)}
+                    />
                   ) : null}
                   <Button
                     type="button"

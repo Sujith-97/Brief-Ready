@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/table";
 import type { DashboardReadinessBucket } from "@/lib/dashboard/load-dashboard-data";
 import type { ProjectListItem } from "@/lib/projects/load-projects-list";
+import { formatShortDate as formatDate } from "@/lib/ui/formatters";
 import { cn } from "@/lib/utils";
 import { PROJECT_STATUSES, type ProjectStatus } from "@/types";
 
@@ -57,16 +58,6 @@ const STATUS_FILTER_LABELS: Record<ProjectStatus, string> = {
   ready: "Ready",
   archived: "Archived",
 };
-
-function formatDate(isoDate: string): string {
-  const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
-}
 
 function getReadinessBucket(item: ProjectListItem): DashboardReadinessBucket {
   if (item.readinessStatus) {

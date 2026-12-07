@@ -3,7 +3,6 @@
 import * as React from "react";
 import Link from "next/link";
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
@@ -35,7 +34,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  formatDateTime,
+  formatMonthDay as formatShortDate,
+  PRIORITY_BAND_LABELS as PRIORITY_LABELS,
+  REQUIREMENT_CATEGORY_LABELS as CATEGORY_LABELS,
+} from "@/lib/ui/formatters";
 import { cn } from "@/lib/utils";
 import {
   IMPORTANCE_BANDS,
@@ -68,48 +74,11 @@ type CategoryFilter = "all" | RequirementCategory;
 type PriorityFilter = "all" | ImportanceBand;
 type GroupByOption = "none" | "status" | "requirement" | "category" | "priority";
 
-const CATEGORY_LABELS: Record<RequirementCategory, string> = {
-  functional: "Functional",
-  non_functional: "Non-Functional",
-  technical: "Technical",
-  constraint: "Constraint",
-  ux: "UX & Design",
-};
-
-const PRIORITY_LABELS: Record<ImportanceBand, string> = {
-  critical: "Critical",
-  high: "High",
-  medium: "Medium",
-  low: "Low",
-};
-
 const STAGE_LABELS: Record<ClarificationStage, string> = {
   pending: "Pending Response",
   answered: "Answered · Needs Review",
   resolved: "Resolved",
 };
-
-function formatDateTime(isoDate: string | null): string {
-  if (!isoDate) return "—";
-  const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
-}
-
-function formatShortDate(isoDate: string): string {
-  const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-  }).format(date);
-}
 
 export function ClarificationsWorkspace({
   mode,
@@ -797,32 +766,11 @@ export function ClarificationsWorkspace({
 
       {/* Feedback Banner */}
       {feedback ? (
-        <div
-          role="status"
-          className={cn(
-            "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs",
-            feedback.type === "error"
-              ? "border-red-200 bg-red-50 text-red-800"
-              : "border-emerald-200 bg-emerald-50 text-emerald-800",
-          )}
-        >
-          <div className="flex items-center gap-2">
-            {feedback.type === "error" ? (
-              <AlertCircle className="h-4 w-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            )}
-            <span>{feedback.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss notification"
-            className="rounded p-0.5 hover:bg-black/5 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <StatusBanner
+          variant={feedback.type}
+          message={feedback.message}
+          onDismiss={() => setFeedback(null)}
+        />
       ) : null}
 
       {/* Inline Create Question Panel */}

@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, ArrowRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { BrandLogo } from "@/components/layout/brand-logo";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
 export interface AuthFormProps {
@@ -133,17 +134,10 @@ export function AuthForm({ mode, isSupabaseConfigured }: AuthFormProps) {
               </div>
 
               {message ? (
-                <div
-                  role="status"
-                  className={`flex items-start gap-2 rounded-lg border p-3 text-xs ${
-                    message.type === "error"
-                      ? "border-red-200 bg-red-50 text-red-800"
-                      : "border-emerald-200 bg-emerald-50 text-emerald-800"
-                  }`}
-                >
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>{message.text}</span>
-                </div>
+                <StatusBanner
+                  variant={message.type}
+                  message={message.text}
+                />
               ) : null}
             </CardContent>
 

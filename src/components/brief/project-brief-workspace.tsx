@@ -2,8 +2,6 @@
 
 import * as React from "react";
 import {
-  AlertCircle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -11,7 +9,6 @@ import {
   Printer,
   RefreshCw,
   Sparkles,
-  X,
 } from "lucide-react";
 import { BriefSection } from "@/components/brief/BriefSection";
 import { ClarificationStatusBadge } from "@/components/clarifications/clarification-status-badge";
@@ -20,6 +17,11 @@ import { EmptyState } from "@/components/layout/empty-state";
 import { RequirementStatusBadge } from "@/components/requirements/RequirementStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "@/components/ui/status-banner";
+import {
+  formatShortDate as formatDate,
+  REQUIREMENT_CATEGORY_LABELS as CATEGORY_LABELS,
+} from "@/lib/ui/formatters";
 import { cn } from "@/lib/utils";
 import type {
   BriefStatus,
@@ -28,7 +30,6 @@ import type {
   Project,
   Requirement,
   RequirementBrief,
-  RequirementCategory,
 } from "@/types";
 
 export interface ProjectBriefWorkspaceProps {
@@ -52,25 +53,6 @@ const BRIEF_STATUS_DISPLAY: Record<
   ready_for_review: { label: "Ready for Review", variant: "warning" },
   finalized: { label: "Finalized", variant: "success" },
 };
-
-const CATEGORY_LABELS: Record<RequirementCategory, string> = {
-  functional: "Functional",
-  non_functional: "Non-Functional",
-  technical: "Technical",
-  constraint: "Constraint",
-  ux: "UX & Design",
-};
-
-function formatDate(isoDate: string | null | undefined): string {
-  if (!isoDate) return "—";
-  const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
-}
 
 export function ProjectBriefWorkspace({
   projectId,
@@ -416,32 +398,11 @@ export function ProjectBriefWorkspace({
 
       {/* Feedback Banner */}
       {feedback ? (
-        <div
-          role="status"
-          className={cn(
-            "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs print:hidden",
-            feedback.type === "error"
-              ? "border-red-200 bg-red-50 text-red-800"
-              : "border-emerald-200 bg-emerald-50 text-emerald-800",
-          )}
-        >
-          <div className="flex items-center gap-2">
-            {feedback.type === "error" ? (
-              <AlertCircle className="h-4 w-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            )}
-            <span>{feedback.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss notification"
-            className="rounded p-0.5 hover:bg-black/5 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <StatusBanner
+          variant={feedback.type}
+          message={feedback.message}
+          onDismiss={() => setFeedback(null)}
+        />
       ) : null}
 
       {!hasAnyDocumentContent ? (

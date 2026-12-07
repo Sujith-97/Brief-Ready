@@ -61,9 +61,8 @@ const PRIMARY_NAV_ITEMS: NavItem[] = [
     href: "/projects",
     label: "Projects",
     icon: FolderKanban,
-    match: (pathname, view) =>
-      (pathname === "/projects" && !view) ||
-      (pathname.startsWith("/projects/") && pathname !== "/projects/new"),
+    match: (pathname) =>
+      pathname.startsWith("/projects/") && pathname !== "/projects/new",
   },
   {
     id: "new-project",
@@ -267,6 +266,49 @@ function HeaderBreadcrumbs() {
   );
 }
 
+function HeaderSearchForm() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlQuery = pathname === "/projects" ? (searchParams.get("q") ?? "") : "";
+  const [searchQuery, setSearchQuery] = React.useState(urlQuery);
+
+  React.useEffect(() => {
+    setSearchQuery(urlQuery);
+  }, [urlQuery]);
+
+  const handleSearchSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = searchQuery.trim();
+    if (trimmed) {
+      router.push(`/projects?q=${encodeURIComponent(trimmed)}`);
+    } else {
+      router.push("/projects");
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleSearchSubmit}
+      className="hidden md:flex items-center relative"
+      role="search"
+    >
+      <Search
+        className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <input
+        type="search"
+        value={searchQuery}
+        onChange={(e) => setSearchQuery(e.target.value)}
+        placeholder="Search projects..."
+        aria-label="Search projects"
+        className="h-8 w-48 lg:w-60 rounded-md border border-border bg-slate-50/80 pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:bg-card focus:outline-none focus:ring-2 focus:ring-ring/20"
+      />
+    </form>
+  );
+}
+
 export interface AppShellProps {
   children: React.ReactNode;
   user?: UserProfileSummary | null;
@@ -277,7 +319,6 @@ export function AppShell({ children, user = null }: AppShellProps) {
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
-  const [searchQuery, setSearchQuery] = React.useState("");
   const [signingOut, setSigningOut] = React.useState(false);
 
   React.useEffect(() => {
@@ -294,16 +335,6 @@ export function AppShell({ children, user = null }: AppShellProps) {
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [mobileMenuOpen]);
-
-  const handleSearchSubmit = (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = searchQuery.trim();
-    if (trimmed) {
-      router.push(`/projects?q=${encodeURIComponent(trimmed)}`);
-    } else {
-      router.push("/projects");
-    }
-  };
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -523,25 +554,13 @@ export function AppShell({ children, user = null }: AppShellProps) {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <form
-              onSubmit={handleSearchSubmit}
-              className="hidden md:flex items-center relative"
-              role="search"
-            >
-              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search projects..."
-                aria-label="Search projects"
-                className="h-8 w-48 lg:w-60 rounded-md border border-border bg-slate-50/80 pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:bg-card focus:outline-none focus:ring-2 focus:ring-ring/20"
-              />
-            </form>
+            <React.Suspense fallback={null}>
+              <HeaderSearchForm />
+            </React.Suspense>
 
             <Button asChild size="sm" className="hidden sm:inline-flex">
               <Link href="/projects/new">
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>New Project</span>
               </Link>
             </Button>

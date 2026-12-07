@@ -4,8 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
-  CheckCircle2,
   FileText,
   FolderPlus,
   Loader2,
@@ -21,6 +19,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { Textarea } from "@/components/ui/textarea";
 import { createProjectInputSchema } from "@/lib/validation";
 
@@ -251,21 +250,11 @@ export function ProjectForm() {
 
       {/* Feedback Banner */}
       {feedback ? (
-        <div
-          role="status"
-          className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-sm ${
-            feedback.type === "error"
-              ? "border-red-200 bg-red-50 text-red-800"
-              : "border-emerald-200 bg-emerald-50 text-emerald-800"
-          }`}
-        >
-          {feedback.type === "error" ? (
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-          )}
-          <span>{feedback.message}</span>
-        </div>
+        <StatusBanner
+          variant={feedback.type}
+          message={feedback.message}
+          onDismiss={() => setFeedback(null)}
+        />
       ) : null}
 
       {/* Section 3: Form Actions */}

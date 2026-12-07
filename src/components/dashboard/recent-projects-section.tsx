@@ -15,16 +15,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { DashboardProjectRow } from "@/lib/dashboard/load-dashboard-data";
-
-function formatRelativeDate(isoDate: string): string {
-  const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
-}
+import { formatShortDate as formatRelativeDate } from "@/lib/ui/formatters";
 
 export function RecentProjectsSection({
   projects,

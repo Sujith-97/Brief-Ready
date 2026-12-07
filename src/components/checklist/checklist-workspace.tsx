@@ -2,10 +2,8 @@
 
 import * as React from "react";
 import {
-  AlertCircle,
   Calendar,
   Check,
-  CheckCircle2,
   CheckSquare,
   Clock,
   Loader2,
@@ -21,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ProgressBar } from "@/components/ui/progress";
 import { Select } from "@/components/ui/select";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { Textarea } from "@/components/ui/textarea";
 import { canCreateChecklistTaskFromRequirement } from "@/lib/domain-guards";
 import { cn } from "@/lib/utils";
@@ -463,32 +462,11 @@ export function ChecklistWorkspace({
 
       {/* Feedback Banner */}
       {feedback ? (
-        <div
-          role="status"
-          className={cn(
-            "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs",
-            feedback.type === "error"
-              ? "border-red-200 bg-red-50 text-red-800"
-              : "border-emerald-200 bg-emerald-50 text-emerald-800",
-          )}
-        >
-          <div className="flex items-center gap-2">
-            {feedback.type === "error" ? (
-              <AlertCircle className="h-4 w-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            )}
-            <span>{feedback.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss notification"
-            className="rounded p-0.5 hover:bg-black/5 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <StatusBanner
+          variant={feedback.type}
+          message={feedback.message}
+          onDismiss={() => setFeedback(null)}
+        />
       ) : null}
 
       {/* Create Task Form (only available for developer-approved requirements) */}
@@ -751,13 +729,15 @@ export function ChecklistWorkspace({
                             )
                           }
                           className={cn(
-                            "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors cursor-pointer disabled:opacity-50",
+                            "mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer disabled:opacity-50",
                             isDone
                               ? "border-emerald-600 bg-emerald-600 text-white"
                               : "border-slate-300 bg-card hover:border-primary",
                           )}
                         >
-                          {isDone ? <Check className="h-3.5 w-3.5" /> : null}
+                          {isDone ? (
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : null}
                         </button>
 
                         <div className="min-w-0 space-y-1">

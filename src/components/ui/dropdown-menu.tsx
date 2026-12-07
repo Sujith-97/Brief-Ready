@@ -6,7 +6,8 @@ import { cn } from "@/lib/utils";
 interface DropdownContextValue {
   open: boolean;
   setOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  close: () => void;
+  close: (restoreFocus?: boolean) => void;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
 }
 
 const DropdownContext = React.createContext<DropdownContextValue | null>(null);
@@ -28,8 +29,14 @@ export function DropdownMenu({
 }) {
   const [open, setOpen] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement>(null);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
 
-  const close = React.useCallback(() => setOpen(false), []);
+  const close = React.useCallback((restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) {
+      triggerRef.current?.focus();
+    }
+  }, []);
 
   React.useEffect(() => {
     if (!open) return;
@@ -45,7 +52,32 @@ export function DropdownMenu({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpen(false);
+        event.preventDefault();
+        close(true);
+        return;
+      }
+
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const items = Array.from(
+          containerRef.current?.querySelectorAll<HTMLButtonElement>(
+            '[role="menuitem"]:not([disabled])',
+          ) ?? [],
+        );
+        if (items.length === 0) return;
+
+        event.preventDefault();
+        const activeIndex = items.indexOf(
+          document.activeElement as HTMLButtonElement,
+        );
+        const nextIndex =
+          event.key === "ArrowDown"
+            ? activeIndex < items.length - 1
+              ? activeIndex + 1
+              : 0
+            : activeIndex > 0
+              ? activeIndex - 1
+              : items.length - 1;
+        items[nextIndex]?.focus();
       }
     };
 
@@ -55,10 +87,10 @@ export function DropdownMenu({
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open]);
+  }, [open, close]);
 
   return (
-    <DropdownContext.Provider value={{ open, setOpen, close }}>
+    <DropdownContext.Provider value={{ open, setOpen, close, triggerRef }}>
       <div ref={containerRef} className={cn("relative", className)}>
         {children}
       </div>
@@ -77,10 +109,11 @@ export function DropdownMenuTrigger({
   onClick,
   ...props
 }: DropdownMenuTriggerProps) {
-  const { open, setOpen } = useDropdownContext();
+  const { open, setOpen, triggerRef } = useDropdownContext();
 
   return (
     <button
+      ref={triggerRef}
       type="button"
       aria-haspopup="menu"
       aria-expanded={open}
@@ -148,7 +181,7 @@ export function DropdownMenuItem({
       role="menuitem"
       onClick={(event) => {
         onClick?.(event);
-        close();
+        close(false);
       }}
       className={cn(
         "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors cursor-pointer",
@@ -166,7 +199,7 @@ export function DropdownMenuItem({
 }
 
 export function DropdownMenuSeparator({ className }: { className?: string }) {
-  return <div className={cn("my-1 h-px bg-border", className)} />;
+  return <div role="separator" className={cn("my-1 h-px bg-border", className)} />;
 }
 
 export function DropdownMenuLabel({

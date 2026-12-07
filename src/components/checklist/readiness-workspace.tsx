@@ -2,9 +2,7 @@
 
 import * as React from "react";
 import {
-  AlertCircle,
   ArrowRight,
-  CheckCircle2,
   CheckSquare,
   ListChecks,
   Loader2,
@@ -12,7 +10,6 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  X,
 } from "lucide-react";
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
 import { getClarificationStage } from "@/components/clarifications/clarification-status-badge";
@@ -26,6 +23,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { CircularProgress, ProgressBar } from "@/components/ui/progress";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { cn } from "@/lib/utils";
 import type {
   ChecklistTask,
@@ -345,32 +343,11 @@ export function ReadinessWorkspace({
 
       {/* Feedback Banner */}
       {feedback ? (
-        <div
-          role="status"
-          className={cn(
-            "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs",
-            feedback.type === "error"
-              ? "border-red-200 bg-red-50 text-red-800"
-              : "border-emerald-200 bg-emerald-50 text-emerald-800",
-          )}
-        >
-          <div className="flex items-center gap-2">
-            {feedback.type === "error" ? (
-              <AlertCircle className="h-4 w-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            )}
-            <span>{feedback.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss notification"
-            className="rounded p-0.5 hover:bg-black/5 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <StatusBanner
+          variant={feedback.type}
+          message={feedback.message}
+          onDismiss={() => setFeedback(null)}
+        />
       ) : null}
 
       {/* Top Row: Overall Readiness Score + Panel */}
