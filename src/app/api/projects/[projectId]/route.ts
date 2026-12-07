@@ -29,15 +29,19 @@ export async function GET(request: Request, context: RouteContext) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const project = await projectService.getProjectById(
+    const detail = await projectService.getProjectDetail(
       createServiceContext(auth, requestId),
       idCheck.data,
     );
-    if (!project) {
+    if (!detail) {
       return apiNotFound("Project not found.", requestId);
     }
 
-    return apiSuccess({ project }, 200, requestId);
+    return apiSuccess(
+      { project: detail.project, sources: detail.sources },
+      200,
+      requestId,
+    );
   } catch (error) {
     return handleRouteError(error, requestId);
   }

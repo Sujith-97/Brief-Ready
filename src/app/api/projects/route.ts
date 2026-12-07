@@ -16,6 +16,8 @@ export async function GET(request: Request) {
     const queryResult = projectQuerySchema.safeParse({
       projectId: url.searchParams.get("projectId") ?? undefined,
       status: url.searchParams.get("status") ?? undefined,
+      page: url.searchParams.get("page") ?? undefined,
+      pageSize: url.searchParams.get("pageSize") ?? undefined,
     });
 
     if (!queryResult.success) {
@@ -25,10 +27,15 @@ export async function GET(request: Request) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const projects = await projectService.listProjects(
+    const result = await projectService.listProjectsPaginated(
       createServiceContext(auth, requestId),
+      queryResult.data,
     );
-    return apiSuccess({ projects }, 200, requestId);
+    return apiSuccess(
+      { projects: result.projects, pagination: result.pagination },
+      200,
+      requestId,
+    );
   } catch (error) {
     return handleRouteError(error, requestId);
   }

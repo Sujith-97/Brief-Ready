@@ -77,10 +77,8 @@ describe("starter API route handlers", () => {
     expect(body.error.code).toBe("UNAUTHORIZED");
   });
 
-  it("returns explicit 501 NOT_IMPLEMENTED for all scaffolded starter endpoints", async () => {
+  it("returns explicit 501 NOT_IMPLEMENTED for remaining unimplemented endpoints", async () => {
     const cases: Array<() => Promise<Response>> = [
-      () =>
-        listProjects(new Request("http://localhost/api/projects")),
       () =>
         runAnalysis(
           new Request("http://localhost/api/analysis", {

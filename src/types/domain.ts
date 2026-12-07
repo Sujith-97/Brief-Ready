@@ -34,6 +34,36 @@ export interface Project {
   updatedAt: string;
 }
 
+export type ClientInstructionSourceType = Exclude<SourceType, "clarification">;
+
+export interface ProjectSource {
+  id: string;
+  projectId: string;
+  sourceType: SourceType;
+  sourceLabel: string;
+  contentHash: string;
+  rawText: string;
+  charCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectListResult {
+  projects: Project[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    totalItems: number;
+    totalPages: number;
+    hasMore: boolean;
+  };
+}
+
+export interface ProjectDetailResult {
+  project: Project;
+  sources: ProjectSource[];
+}
+
 /**
  * Grounded evidence snippet attached to a requirement.
  *

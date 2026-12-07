@@ -8,6 +8,9 @@ import type {
   ClarificationResponse,
   MissingInformation,
   Project,
+  ProjectDetailResult,
+  ProjectListResult,
+  ProjectSource,
   ReadinessAssessment,
   Requirement,
   RequirementBrief,
@@ -16,13 +19,16 @@ import type {
 import type {
   CreateClarificationQuestionInput,
   CreateProjectInput,
+  CreateProjectSourceInput,
   CreateChecklistTaskInput,
+  ProjectQueryInput,
   RequirementApprovalActionInput,
   ReviewClarificationResponseInput,
   SubmitClarificationResponseInput,
   UpdateBriefSectionInput,
   UpdateChecklistTaskInput,
   UpdateProjectInput,
+  UpdateProjectSourceInput,
 } from "@/lib/validation";
 
 export class NotImplementedServiceError extends Error {
@@ -51,14 +57,34 @@ export interface ServiceContext {
 }
 
 export interface ProjectService {
-  listProjects(ctx: ServiceContext): Promise<Project[]>;
+  listProjects(ctx: ServiceContext, query?: ProjectQueryInput): Promise<Project[]>;
+  listProjectsPaginated(
+    ctx: ServiceContext,
+    query: ProjectQueryInput,
+  ): Promise<ProjectListResult>;
   getProjectById(ctx: ServiceContext, projectId: string): Promise<Project | null>;
+  getProjectDetail(
+    ctx: ServiceContext,
+    projectId: string,
+  ): Promise<ProjectDetailResult | null>;
+  listProjectSources(
+    ctx: ServiceContext,
+    projectId: string,
+  ): Promise<ProjectSource[]>;
   createProject(ctx: ServiceContext, input: CreateProjectInput): Promise<Project>;
   updateProject(
     ctx: ServiceContext,
     projectId: string,
     input: UpdateProjectInput,
   ): Promise<Project>;
+  createProjectSource(
+    ctx: ServiceContext,
+    input: CreateProjectSourceInput,
+  ): Promise<ProjectSource>;
+  updateProjectSource(
+    ctx: ServiceContext,
+    input: UpdateProjectSourceInput,
+  ): Promise<ProjectSource>;
 }
 
 export interface RequirementService {
