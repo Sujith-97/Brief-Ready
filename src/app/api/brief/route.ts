@@ -22,11 +22,11 @@ export async function GET(request: Request) {
     const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const brief = await briefService.getLatestBrief(
+    const summary = await briefService.getLatestBriefSummary(
       createServiceContext(auth, requestId),
       queryResult.projectId,
     );
-    return apiSuccess({ brief }, 200, requestId);
+    return apiSuccess(summary, 200, requestId);
   } catch (error) {
     return handleRouteError(error, requestId);
   }
@@ -48,8 +48,7 @@ export async function POST(request: Request) {
 
     const brief = await briefService.generateBrief(
       createServiceContext(auth, requestId),
-      bodyResult.data.projectId,
-      bodyResult.data.title,
+      bodyResult.data,
     );
     return apiSuccess({ brief }, 201, requestId);
   } catch (error) {

@@ -29,11 +29,11 @@ BriefReady has completed its AI requirement-intelligence pipeline, shared TypeSc
 |---|---|---|
 | **Auth & SSR Session** | `src/middleware.ts`, `src/lib/supabase/middleware.ts`, `src/lib/supabase/server.ts` (`createSupabaseServerClient`), and `src/lib/auth/session.ts` (`requireAuthenticatedUser`, `assertResourceOwnership`) exist | Wire per-request authenticated SSR client cleanly into service layer; ensure `createSupabaseAdminClient` remains unused for `public.*` operations |
 | **API Error & Request Handling** | `src/lib/api/handler.ts`, `src/lib/api/errors.ts`, `src/lib/api/response.ts` handle Zod, Gemini, domain, and `NotImplementedServiceError` (`501`) | Add PostgREST / PostgreSQL SQLSTATE & RPC tag (`[NOT_FOUND]`, `[CONFLICT]`, `[VALIDATION_ERROR]`, `[UNPROCESSABLE_ENTITY]`, `[UNAUTHORIZED]`) -> HTTP mapper |
-| **Service Layer (`src/services/*`)** | **`P4.1`–`P4.7` Implemented:** `SupabaseProjectService`, `SupabaseAnalysisRunService`, `SupabaseAnalysisOrchestrationService`, `SupabaseRequirementService` (`GET` hydration, `review_requirement_approval`, `update_requirement_details`), `SupabaseClarificationService` (`listByProject`, `createQuestion`, `updateQuestion`, `updateMissingInformation`, `submitResponse`, `reviewResponse` via `review_clarification_response_atomic`), `analysis-persistence.ts`, `GeminiExtractionService`, `GeminiClassificationService`, `GeminiMissingInfoService`; remaining domain CRUD/review services (`brief`, `checklist`, `readiness`) scheduled for `P4.8`–`P4.10` | Replace remaining domain stubs (`P4.8`–`P4.10`) with RLS-scoped queries and transactional RPCs |
-| **API Routes (`src/app/api/*`)** | **`/api/projects*` (`P4.2`), `/api/analysis` (`P4.3`–`P4.5`), `/api/requirements` (`P4.6`), & `/api/clarifications` (`P4.7`) Implemented:** Authenticated SSR Supabase + requirement review/edit + clarification workflow + AI orchestration live; `brief`, `tasks`, `readiness` scheduled for `P4.8`–`P4.10` | Wire remaining routes (`P4.8`–`P4.10`) and replace remaining `501` integration assertions |
+| **Service Layer (`src/services/*`)** | **`P4.1`–`P4.8` Implemented:** `SupabaseProjectService`, `SupabaseAnalysisRunService`, `SupabaseAnalysisOrchestrationService`, `SupabaseRequirementService` (`GET` hydration, `review_requirement_approval`, `update_requirement_details`), `SupabaseClarificationService` (`listByProject`, `createQuestion`, `updateQuestion`, `updateMissingInformation`, `submitResponse`, `reviewResponse`), `SupabaseBriefService` (deterministic brief assembly + `create_requirement_brief_version` + `update_requirement_brief_section`), `analysis-persistence.ts`, `GeminiExtractionService`, `GeminiClassificationService`, `GeminiMissingInfoService`; remaining domain services (`checklist`, `readiness`) scheduled for `P4.9`–`P4.10` | Replace remaining domain stubs (`P4.9`–`P4.10`) with RLS-scoped queries and transactional RPCs |
+| **API Routes (`src/app/api/*`)** | **`/api/projects*` (`P4.2`), `/api/analysis` (`P4.3`–`P4.5`), `/api/requirements` (`P4.6`), `/api/clarifications` (`P4.7`), & `/api/brief` (`P4.8`) Implemented:** Authenticated SSR Supabase + requirement/clarification/brief workflows + AI orchestration live; `tasks` and `readiness` scheduled for `P4.9`–`P4.10` | Wire remaining routes (`P4.9`–`P4.10`) and replace remaining `501` integration assertions |
 | **AI Pipeline** | **Integrated (`P4.4 + P4.5` Combined):** `SupabaseAnalysisOrchestrationService` reads claimed `analysis_run_sources.source_text`, runs `analyzeRequirements()` under serialized `renew_analysis_run_lease` heartbeats + `270s` hard timeout, and completes atomically via `complete_analysis_run_persistence` (with `D01` completed replay hydration) | Preserved cleanly; future multi-source Stage A bounding configurable if host limits narrow |
 | **Database (`ubgompdlvsubvhatafao`)** | Migrations `000001`–`000009` applied (`13` tables, transactional + source-write RPCs, privilege hardening); zero pending migrations | Keep database contracts intact (do not add `000010`); retain the `29` isolated Phase 3.3.3 rows and isolate new tests by unique identifiers |
-| **Workspace UI** | `ProjectWorkspaceShell` integrates sources (`P4.2.7`), AI analysis (`P4.5`), requirement review/editing (`P4.6`), and `Clarifications` tab missing-decision/question/response review (`P4.7`) | Connect remaining domain tabs (`brief`, `checklist`, `readiness`) alongside `P4.8`–`P4.10` routes |
+| **Workspace UI** | `ProjectWorkspaceShell` integrates sources (`P4.2.7`), AI analysis (`P4.5`), requirement review/editing (`P4.6`), `Clarifications` workflow (`P4.7`), and editable `Brief` tab (`P4.8`) | Connect remaining domain tabs (`checklist`, `readiness`) alongside `P4.9`–`P4.10` routes |
 
 ### Complete Accounted-For API Routes & Services Inventory
 
@@ -587,19 +587,24 @@ flowchart LR
 
 ---
 
-### Milestone P4.8: Brief Generation & Versioning
+### Milestone P4.8 (Implemented MVP): Editable Project Brief Generation & Versioning
 
 - **Estimated Complexity:** Medium
+- **MVP Implementation Status:** Completed under the MVP-First Development Policy across `src/lib/validation/brief.ts`, `src/services/brief.service.ts`, `src/services/types.ts`, `src/app/api/brief/route.ts`, `src/components/brief/*`, and the `Brief` tab inside `src/components/projects/project-workspace-shell.tsx` (deterministic 11-topic brief assembly without secondary AI calls, approved-requirement & accepted-clarification provenance filtering, unresolved risk separation, section-level editing via `update_requirement_brief_section`, explicit regeneration confirmation creating sequential versions via `create_requirement_brief_version`, and Decision `D13` `'finalized'` immutability). Live Supabase RPC smoke tests remain scheduled for `P4.11`.
 
 1. **Objective:**
    Implement `src/services/brief.service.ts` and `src/app/api/brief/route.ts` to read latest/versioned requirement briefs (`public.requirement_briefs`), assemble deterministic brief snapshots strictly from `'approved'` requirements (with controlled unresolved-blocker handling), create immutable new brief versions atomically, and update section content and brief status.
 
-2. **Files likely to change:**
-   - `src/services/brief.service.ts`
-   - `src/services/types.ts`
-   - `src/app/api/brief/route.ts`
+2. **Files changed:**
    - `src/lib/validation/brief.ts`
-   - `src/app/(workspace)/projects/[projectId]/page.tsx`
+   - `src/services/types.ts`
+   - `src/services/brief.service.ts`
+   - `src/app/api/brief/route.ts`
+   - `src/components/brief/brief-helpers.ts`
+   - `src/components/brief/BriefSection.tsx`
+   - `src/components/projects/project-workspace-shell.tsx`
+   - `tests/unit/brief-workflow.test.ts`
+   - `tests/integration/api-routes.test.ts`
 
 3. **Dependencies:**
    - `P4.6`, `P4.7` (also uses approved clarification context)

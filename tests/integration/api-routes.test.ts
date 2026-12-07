@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { beforeEach } from "vitest";
 import { apiUnauthorized } from "@/lib/api/response";
 import { POST as runAnalysis } from "@/app/api/analysis/route";
-import { POST as generateBrief } from "@/app/api/brief/route";
+import {
+  GET as getBrief,
+  PATCH as updateBriefSection,
+  POST as generateBrief,
+} from "@/app/api/brief/route";
 import {
   GET as listClarifications,
   PATCH as reviewClarification,
@@ -87,14 +91,6 @@ describe("starter API route handlers", () => {
 
   it("returns explicit 501 NOT_IMPLEMENTED for remaining unimplemented endpoints", async () => {
     const cases: Array<() => Promise<Response>> = [
-      () =>
-        generateBrief(
-          new Request("http://localhost/api/brief", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ projectId: VALID_UUID }),
-          }),
-        ),
       () =>
         createTask(
           new Request("http://localhost/api/tasks", {
@@ -1852,6 +1848,424 @@ describe("clarification API routes (P4.7 GET, POST & PATCH integration)", () => 
       };
       expect(outageBody.error.message).not.toContain(
         "public.clarification_questions",
+      );
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+});
+
+describe("brief API routes (P4.8 GET, POST & PATCH integration)", () => {
+  const USER_ID = "aaaa1111-1111-4111-8111-111111111111";
+  const OTHER_USER_ID = "bbbb2222-2222-4222-8222-222222222222";
+  const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+  const REQ_APPROVED = "22222222-2222-4222-8222-111111111111";
+  const REQ_PENDING = "22222222-2222-4222-8222-222222222222";
+  const MI_ID = "33333333-3333-4333-8333-111111111111";
+
+  it("handles GET/POST/PATCH brief lifecycle with blocker gate, explicit regeneration confirmation, and finalized immutability", async () => {
+    const now = "2026-12-08T14:00:00.000Z";
+    let activeUserId = USER_ID;
+    let projectStatus: "in_review" | "archived" = "in_review";
+    let simulateOutage = false;
+
+    const requirementRows = [
+      {
+        id: REQ_APPROVED,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-001",
+        title: "Customer OAuth Login",
+        description: "Allow OAuth 2.0 sign-in.",
+        category: "functional",
+        classification: "confirmed",
+        approval_status: "approved",
+        scope_impact: 8,
+        time_cost_impact: 5,
+        dependency_impact: 7,
+        urgency: 8,
+        weighted_importance_score: 7.0,
+        priority_band: "high",
+        importance_rationale: "Core entry",
+        factor_rationales: null,
+        reviewer_notes: null,
+        approved_by: USER_ID,
+        approved_at: now,
+        analysis_run_id: null,
+        ambiguity_notes: null,
+        superseded_by_run_id: null,
+        superseded_at: null,
+        conflicts_with_requirement_id: null,
+        conflict_kind: null,
+        conflict_note: null,
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: REQ_PENDING,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        code: "REQ-002",
+        title: "HIDDEN_PENDING_ADMIN_REPORT",
+        description: "Not yet approved",
+        category: "functional",
+        classification: "unclear",
+        approval_status: "pending",
+        scope_impact: 4,
+        time_cost_impact: 4,
+        dependency_impact: 4,
+        urgency: 4,
+        weighted_importance_score: 4,
+        priority_band: "low",
+        importance_rationale: "Pending",
+        factor_rationales: null,
+        reviewer_notes: null,
+        approved_by: null,
+        approved_at: null,
+        analysis_run_id: null,
+        ambiguity_notes: null,
+        superseded_by_run_id: null,
+        superseded_at: null,
+        conflicts_with_requirement_id: null,
+        conflict_kind: null,
+        conflict_note: null,
+        created_at: now,
+        updated_at: now,
+      },
+    ];
+    const missingInfoRows = [
+      {
+        id: MI_ID,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        title: "Session Expiration Policy",
+        description: "Idle timeout threshold is missing.",
+        impact_summary: "Impacts security compliance.",
+        severity: "high",
+        status: "open",
+        related_requirement_ids: [REQ_APPROVED],
+        analysis_run_id: null,
+        suggested_question: "What idle timeout applies?",
+        resolution_note: null,
+        resolved_at: null,
+        created_at: now,
+        updated_at: now,
+      },
+    ];
+    const briefRows: Array<Record<string, unknown>> = [];
+    let briefSeq = 1;
+
+    const mockSupabase = {
+      from(table: string) {
+        const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+        const orderings: Array<{ column: string; ascending: boolean }> = [];
+        let limitCount: number | null = null;
+
+        const run = async (mode: "list" | "single" | "maybeSingle") => {
+          if (simulateOutage) {
+            return {
+              data: null,
+              error: {
+                code: "PGRST001",
+                message: "relation public.requirement_briefs unavailable",
+              },
+            };
+          }
+
+          let rows: Array<Record<string, unknown>> = [];
+          if (table === "projects") {
+            rows = [
+              {
+                id: PROJECT_ID,
+                owner_id: USER_ID,
+                name: "Northstar Portal",
+                client_name: "Northstar",
+                summary: "Portal project",
+                status: projectStatus,
+              },
+            ];
+          } else if (table === "requirements") {
+            rows = requirementRows as unknown as Array<Record<string, unknown>>;
+          } else if (table === "missing_information") {
+            rows = missingInfoRows as unknown as Array<Record<string, unknown>>;
+          } else if (table === "requirement_briefs") {
+            rows = briefRows;
+          }
+
+          const matched = rows.filter(
+            (r) => r.owner_id === activeUserId && filters.every((fn) => fn(r)),
+          );
+          const sorted = [...matched];
+          for (let i = orderings.length - 1; i >= 0; i--) {
+            const { column, ascending } = orderings[i]!;
+            sorted.sort((a, b) => {
+              const av = a[column];
+              const bv = b[column];
+              if (typeof av === "number" && typeof bv === "number") {
+                return ascending ? av - bv : bv - av;
+              }
+              return ascending
+                ? String(av ?? "").localeCompare(String(bv ?? ""))
+                : String(bv ?? "").localeCompare(String(av ?? ""));
+            });
+          }
+          const sliced =
+            limitCount !== null ? sorted.slice(0, limitCount) : sorted;
+          const cloned = structuredClone(sliced);
+          if (mode === "list") return { data: cloned, error: null };
+          if (mode === "maybeSingle") return { data: cloned[0] ?? null, error: null };
+          return cloned[0]
+            ? { data: cloned[0], error: null }
+            : { data: null, error: { code: "PGRST116", message: "No rows" } };
+        };
+
+        const builder = {
+          select() {
+            return builder;
+          },
+          eq(column: string, value: unknown) {
+            filters.push((row) => row[column] === value);
+            return builder;
+          },
+          in(column: string, values: unknown[]) {
+            const set = new Set(values);
+            filters.push((row) => set.has(row[column]));
+            return builder;
+          },
+          order(column: string, opts?: { ascending?: boolean }) {
+            orderings.push({ column, ascending: opts?.ascending ?? true });
+            return builder;
+          },
+          limit(count: number) {
+            limitCount = count;
+            return builder;
+          },
+          maybeSingle: () => run("maybeSingle"),
+          single: () => run("single"),
+          then(
+            onFulfilled?: (v: unknown) => unknown,
+            onRejected?: (e: unknown) => unknown,
+          ) {
+            return run("list").then(onFulfilled, onRejected);
+          },
+        };
+        return builder;
+      },
+
+      async rpc(fn: string, params: Record<string, unknown>) {
+        if (fn === "create_requirement_brief_version") {
+          const nextVersion = briefRows.length + 1;
+          const row = {
+            id: `44444444-4444-4444-8444-${String(briefSeq++).padStart(12, "0")}`,
+            project_id: params.p_project_id,
+            owner_id: activeUserId,
+            version: nextVersion,
+            status: params.p_status ?? "draft",
+            title: String(params.p_title).trim(),
+            summary: String(params.p_summary ?? ""),
+            sections: structuredClone(params.p_sections),
+            approved_requirement_ids: params.p_approved_requirement_ids ?? [],
+            unresolved_missing_info_ids:
+              params.p_unresolved_missing_info_ids ?? [],
+            generated_at: now,
+            updated_at: now,
+          };
+          briefRows.push(row);
+          return { data: structuredClone(row), error: null };
+        }
+
+        if (fn === "update_requirement_brief_section") {
+          const row = briefRows.find(
+            (b) => b.id === params.p_brief_id && b.owner_id === activeUserId,
+          );
+          if (!row) {
+            return {
+              data: null,
+              error: { code: "P0002", message: "[NOT_FOUND] Brief missing." },
+            };
+          }
+          const sections = row.sections as Array<Record<string, unknown>>;
+          const section = sections.find((s) => s.id === params.p_section_id);
+          if (!section) {
+            return {
+              data: null,
+              error: { code: "P0002", message: "[NOT_FOUND] Section missing." },
+            };
+          }
+          if (params.p_title !== null && params.p_title !== undefined) {
+            section.title = String(params.p_title).trim();
+          }
+          if (params.p_content !== null && params.p_content !== undefined) {
+            section.content = params.p_content;
+          }
+          if (params.p_status !== null && params.p_status !== undefined) {
+            row.status = params.p_status;
+          }
+          row.updated_at = "2026-12-08T14:15:00.000Z";
+          return { data: structuredClone(row), error: null };
+        }
+
+        throw new Error(`Unexpected RPC: ${fn}`);
+      },
+    } as unknown as AppSupabaseClient;
+
+    mockRequireAuthenticatedUser.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        user: { id: activeUserId },
+        supabase: mockSupabase,
+      }),
+    );
+
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 1. Empty state GET -> 200 brief: null
+      const initialGet = await getBrief(
+        new Request(`http://localhost/api/brief?projectId=${PROJECT_ID}`),
+      );
+      expect(initialGet.status).toBe(200);
+      const initialBody = (await initialGet.json()) as {
+        data: { brief: unknown; versionCount: number };
+      };
+      expect(initialBody.data.brief).toBeNull();
+      expect(initialBody.data.versionCount).toBe(0);
+
+      // 2. includeUnresolvedBlockers: false -> 422 while open gap exists
+      const blockedPost = await generateBrief(
+        new Request("http://localhost/api/brief", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: PROJECT_ID,
+            includeUnresolvedBlockers: false,
+          }),
+        }),
+      );
+      expect(blockedPost.status).toBe(422);
+
+      // 3. Initial generation -> 201 v1, excludes pending reqs
+      const createPost = await generateBrief(
+        new Request("http://localhost/api/brief", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: PROJECT_ID }),
+        }),
+      );
+      expect(createPost.status).toBe(201);
+      const createBody = (await createPost.json()) as {
+        data: {
+          brief: {
+            id: string;
+            version: number;
+            sections: Array<{ id: string; content: string }>;
+          };
+        };
+      };
+      expect(createBody.data.brief.version).toBe(1);
+      const serializedSections = JSON.stringify(createBody.data.brief.sections);
+      expect(serializedSections).toContain("REQ-001");
+      expect(serializedSections).not.toContain("HIDDEN_PENDING_ADMIN_REPORT");
+
+      // 4. PATCH section edit -> 200 persisted
+      const briefId = createBody.data.brief.id;
+      const sectionId = createBody.data.brief.sections[0]!.id;
+      const patchEdit = await updateBriefSection(
+        new Request("http://localhost/api/brief", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            briefId,
+            sectionId,
+            content: "Edited project overview from PATCH.",
+          }),
+        }),
+      );
+      expect(patchEdit.status).toBe(200);
+
+      // 5. Regenerate without confirmRegenerate -> 409 CONFLICT
+      const unconfirmedRegen = await generateBrief(
+        new Request("http://localhost/api/brief", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: PROJECT_ID }),
+        }),
+      );
+      expect(unconfirmedRegen.status).toBe(409);
+
+      // 6. Finalize -> further PATCH blocked with 409; confirmRegenerate creates v2
+      const finalizeRes = await updateBriefSection(
+        new Request("http://localhost/api/brief", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            briefId,
+            sectionId,
+            status: "finalized",
+          }),
+        }),
+      );
+      expect(finalizeRes.status).toBe(200);
+
+      const postFinalizeEdit = await updateBriefSection(
+        new Request("http://localhost/api/brief", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            briefId,
+            sectionId,
+            content: "Cannot overwrite finalized",
+          }),
+        }),
+      );
+      expect(postFinalizeEdit.status).toBe(409);
+
+      const confirmedRegen = await generateBrief(
+        new Request("http://localhost/api/brief", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: PROJECT_ID,
+            confirmRegenerate: true,
+          }),
+        }),
+      );
+      expect(confirmedRegen.status).toBe(201);
+      const regenBody = (await confirmedRegen.json()) as {
+        data: { brief: { version: number } };
+      };
+      expect(regenBody.data.brief.version).toBe(2);
+
+      // 7. Cross-user 404, archived 409, DB outage sanitized 503
+      activeUserId = OTHER_USER_ID;
+      const crossUserGet = await getBrief(
+        new Request(`http://localhost/api/brief?projectId=${PROJECT_ID}`),
+      );
+      expect(crossUserGet.status).toBe(404);
+
+      activeUserId = USER_ID;
+      projectStatus = "archived";
+      const archivedPost = await generateBrief(
+        new Request("http://localhost/api/brief", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: PROJECT_ID,
+            confirmRegenerate: true,
+          }),
+        }),
+      );
+      expect(archivedPost.status).toBe(409);
+
+      simulateOutage = true;
+      const outageGet = await getBrief(
+        new Request(`http://localhost/api/brief?projectId=${PROJECT_ID}`),
+      );
+      expect(outageGet.status).toBe(503);
+      const outageBody = (await outageGet.json()) as {
+        error: { message: string };
+      };
+      expect(outageBody.error.message).not.toContain(
+        "public.requirement_briefs",
       );
     } finally {
       consoleSpy.mockRestore();

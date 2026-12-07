@@ -59,7 +59,7 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | `/api/analysis` | `POST` | `runAnalysisPayloadSchema`, `idempotencyKeySchema` | Implemented (`P4.3` + Combined `P4.4 + P4.5`: SSR `claim_analysis_run`, snapshot `source_text`, serialized `renew_analysis_run_lease` heartbeat, `analyzeRequirements()`, atomic `complete_analysis_run_persistence`, `D01` completed replay hydration) |
 | `/api/requirements` | `GET`, `PATCH` | `uuidSchema`, `requirementPatchActionSchema` (`review` \| `edit_details`) | Implemented (`P4.6`: SSR project-scoped `GET` with hydrated evidence/clarifications & missing info; discriminated `PATCH` via `review_requirement_approval` & `update_requirement_details`, `approved -> pending` material-edit reset, archived/superseded `409` guards) |
 | `/api/clarifications` | `GET`, `POST`, `PATCH` | `uuidSchema`, `clarificationPostActionSchema`, `clarificationPatchActionSchema` | Implemented (`P4.7`: SSR project-scoped `GET` with hydrated questions/responses & missing info; strict `POST` draft question creation & `pending_review` response recording; discriminated `PATCH` for question editing/`draft -> sent`, missing-info status management, & atomic `review_clarification_response_atomic` review) |
-| `/api/brief` | `GET`, `POST`, `PATCH` | `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
+| `/api/brief` | `GET`, `POST`, `PATCH` | `uuidSchema`, `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Implemented (`P4.8`: SSR project-scoped `GET` with version history & scope-freshness status; deterministic `POST` via `create_requirement_brief_version` strictly filtered to approved requirements & accepted clarifications with explicit `confirmRegenerate` guard; `PATCH` via `update_requirement_brief_section` + `finalized` immutability) |
 | `/api/tasks` | `GET`, `POST`, `PATCH` | `createChecklistTaskInputSchema`, `updateChecklistTaskInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/readiness` | `GET`, `POST` | `uuidSchema`, `readinessRequestSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 
@@ -213,3 +213,25 @@ Uses `.strict()` discriminated union `clarificationPatchActionSchema` (omitted `
 3. **`action: "review_response"` (or omitted):**
    - Body: `{ responseId, reviewStatus: "approved" | "rejected" | "needs_followup", reviewNotes?: string | null, evidenceTargetRequirementIds?: uuid[] }`
    - Enforces non-archived project (`409`), calls `review_clarification_response_atomic`, resolves linked `missing_information` (`resolved` + `resolved_at`) when `'approved'`, attaches `clarification` evidence ONLY to explicitly selected active non-`rejected`/non-`superseded` target requirements without altering `Requirement.approvalStatus`, resets question status to `'sent'` on `'needs_followup'`, supports exact terminal idempotent replay (`meta.replayed: true`), and rejects conflicting terminal transitions or `'rejected'`/`'superseded'` targets (`409 CONFLICT`). Returns `{ response, attachedEvidenceIds }` (`200 OK`).
+
+---
+
+## Project Brief Contracts (`/api/brief`)
+
+Implemented in `P4.8` under the MVP-First Development Policy ([`src/services/brief.service.ts`](../src/services/brief.service.ts), [`src/app/api/brief/route.ts`](../src/app/api/brief/route.ts), [`src/lib/validation/brief.ts`](../src/lib/validation/brief.ts)) using authenticated SSR Supabase clients (`SELECT`-only RLS on `requirement_briefs`) and `SECURITY DEFINER` RPCs (`create_requirement_brief_version`, `update_requirement_brief_section`).
+
+### `GET /api/brief?projectId=<uuid>`
+
+- Verifies project ownership (`404 NOT_FOUND` if missing or unowned) and returns `{ brief, versionCount, versions, freshness }` (`200 OK`).
+- Read-only `freshness` flags when newly approved requirements, modified requirements, accepted clarifications, or unresolved missing decisions changed since `brief.generatedAt` without ever altering saved brief edits.
+
+### `POST /api/brief`
+
+- Body (`.strict()` `generateBriefInputSchema`): `{ projectId, title?, includeUnresolvedBlockers?: boolean (default true), confirmRegenerate?: boolean }`
+- Verifies non-archived project ownership (`409` if archived) and checks whether a brief already exists (`409 CONFLICT` unless `confirmRegenerate: true`, protecting manual edits while preserving prior version history in `requirement_briefs`).
+- Enforces `>= 1` developer-approved requirement (`422 UNPROCESSABLE_ENTITY` if none), fails closed (`422`) if `includeUnresolvedBlockers === false` while open `missing_information` or `pending_review` clarification responses exist, deterministically assembles the 11-topic brief without Gemini calls or pending/rejected/superseded requirement leakage, and inserts the next sequential brief version atomically via `create_requirement_brief_version` (`201 Created`).
+
+### `PATCH /api/brief`
+
+- Body (`.strict()` `updateBriefSectionInputSchema`): `{ briefId, sectionId, title?, content?, status?: "draft" | "ready_for_review" | "finalized" }` (at least one updatable field required).
+- Enforces brief ownership (`404`), non-archived parent project (`409`), and Decision `D13` `'finalized'` immutability (`409 CONFLICT`), then invokes `update_requirement_brief_section` to persist section edits or status transitions atomically and returns `{ brief }` (`200 OK`).

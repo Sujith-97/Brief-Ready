@@ -13,6 +13,7 @@ import type {
   AnalysisRunSource,
   AnalysisRunSourceSnapshot,
   ChecklistTask,
+  BriefStatus,
   ClarificationQuestion,
   ClarificationResponse,
   CompletedAnalysisRunResponseData,
@@ -153,15 +154,48 @@ export interface ClarificationService {
   ): Promise<ReviewClarificationResponseResult>;
 }
 
+export interface GenerateBriefOptions {
+  projectId: string;
+  title?: string;
+  includeUnresolvedBlockers?: boolean;
+  confirmRegenerate?: boolean;
+}
+
+export interface BriefVersionInfo {
+  id: string;
+  version: number;
+  status: BriefStatus;
+  generatedAt: string;
+  updatedAt: string;
+}
+
+export interface BriefFreshnessInfo {
+  hasUpdatesSinceGenerated: boolean;
+  newlyApprovedCount: number;
+  removedFromApprovedCount: number;
+  acceptedClarificationsAfterBriefCount: number;
+  unresolvedMissingInfoChanged: boolean;
+}
+
+export interface BriefSummaryResult {
+  brief: RequirementBrief | null;
+  versionCount: number;
+  versions: BriefVersionInfo[];
+  freshness: BriefFreshnessInfo | null;
+}
+
 export interface BriefService {
   getLatestBrief(
     ctx: ServiceContext,
     projectId: string,
   ): Promise<RequirementBrief | null>;
-  generateBrief(
+  getLatestBriefSummary(
     ctx: ServiceContext,
     projectId: string,
-    title?: string,
+  ): Promise<BriefSummaryResult>;
+  generateBrief(
+    ctx: ServiceContext,
+    input: GenerateBriefOptions,
   ): Promise<RequirementBrief>;
   updateSection(
     ctx: ServiceContext,

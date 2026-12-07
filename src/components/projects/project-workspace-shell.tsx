@@ -19,6 +19,13 @@ import {
   X,
 } from "lucide-react";
 import { EmptyState } from "@/components/layout/empty-state";
+import { BriefSection } from "@/components/brief/BriefSection";
+import {
+  BRIEF_STATUS_BADGE,
+  canEditBrief,
+  formatBriefFreshnessNotice,
+  formatBriefTimestamp,
+} from "@/components/brief/brief-helpers";
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
 import {
   ClarificationCard,
@@ -69,6 +76,7 @@ import {
   updateProjectSourceInputSchema,
 } from "@/lib/validation";
 import type {
+  BriefStatus,
   ClarificationQuestion,
   ClarificationReviewStatus,
   ClarificationStatus,
@@ -82,7 +90,9 @@ import type {
   ProjectSource,
   ProjectStatus,
   Requirement,
+  RequirementBrief,
 } from "@/types";
+import type { BriefFreshnessInfo } from "@/services/types";
 import {
   buildPartialSourceUpdatePayload,
   findMatchingExistingSource,
@@ -270,6 +280,30 @@ export function ProjectWorkspaceShell({
   >([]);
   const [submittingQuestion, setSubmittingQuestion] = React.useState(false);
 
+  // Brief generation & editing state
+  const [brief, setBrief] = React.useState<RequirementBrief | null>(null);
+  const [briefVersionCount, setBriefVersionCount] = React.useState(0);
+  const [briefFreshness, setBriefFreshness] =
+    React.useState<BriefFreshnessInfo | null>(null);
+  const [loadingBrief, setLoadingBrief] = React.useState(true);
+  const [briefLoadFeedback, setBriefLoadFeedback] = React.useState<
+    string | null
+  >(null);
+  const [briefActionFeedback, setBriefActionFeedback] = React.useState<{
+    type: "error" | "info";
+    message: string;
+  } | null>(null);
+  const [generatingBrief, setGeneratingBrief] = React.useState(false);
+  const [showRegenerateConfirm, setShowRegenerateConfirm] =
+    React.useState(false);
+  const [briefTitleDraft, setBriefTitleDraft] = React.useState("");
+  const [blockOnUnresolvedBrief, setBlockOnUnresolvedBrief] =
+    React.useState(false);
+  const [busyBriefSectionId, setBusyBriefSectionId] = React.useState<
+    string | null
+  >(null);
+  const [updatingBriefStatus, setUpdatingBriefStatus] = React.useState(false);
+
   // Starter analysis trigger state
   const [sourceText, setSourceText] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
@@ -379,6 +413,57 @@ export function ProjectWorkspaceShell({
     }
   }, [projectId]);
 
+  const loadBrief = React.useCallback(async () => {
+    setLoadingBrief(true);
+    setBriefLoadFeedback(null);
+    try {
+      const response = await fetch(
+        `/api/brief?projectId=${encodeURIComponent(projectId)}`,
+        {
+          cache: "no-store",
+        },
+      );
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: {
+          brief?: RequirementBrief | null;
+          versionCount?: number;
+          freshness?: BriefFreshnessInfo | null;
+        };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data) {
+        setBrief(null);
+        setBriefVersionCount(0);
+        setBriefFreshness(null);
+        if (
+          response.status !== 401 &&
+          response.status !== 404 &&
+          response.status !== 503
+        ) {
+          setBriefLoadFeedback(
+            extractApiErrorMessage(
+              payload.error,
+              `Brief lookup returned HTTP ${response.status}.`,
+            ),
+          );
+        }
+        return;
+      }
+
+      setBrief(payload.data.brief ?? null);
+      setBriefVersionCount(
+        payload.data.versionCount ?? (payload.data.brief ? 1 : 0),
+      );
+      setBriefFreshness(payload.data.freshness ?? null);
+    } catch {
+      setBriefLoadFeedback("Unable to load project brief from /api/brief.");
+    } finally {
+      setLoadingBrief(false);
+    }
+  }, [projectId]);
+
   const applyLoadedProject = React.useCallback((detail: ProjectDetailResult) => {
     setProject(detail.project);
     setSources(detail.sources);
@@ -438,10 +523,17 @@ export function ProjectWorkspaceShell({
     void loadDetail();
     void loadRequirements();
     void loadClarifications();
+    void loadBrief();
     return () => {
       active = false;
     };
-  }, [applyLoadedProject, loadClarifications, loadRequirements, projectId]);
+  }, [
+    applyLoadedProject,
+    loadBrief,
+    loadClarifications,
+    loadRequirements,
+    projectId,
+  ]);
 
   const isArchived = project?.status === "archived";
   const aggregateSourceChars = sources.reduce(
@@ -889,6 +981,7 @@ export function ProjectWorkspaceShell({
         }),
         loadRequirements(),
         loadClarifications(),
+        loadBrief(),
       ]);
       if (refreshResponse.ok) {
         const refreshPayload = (await refreshResponse.json()) as {
@@ -962,6 +1055,7 @@ export function ProjectWorkspaceShell({
         type: "info",
         message: formatRequirementReviewNotice(updated),
       });
+      void loadBrief();
     } catch {
       setRequirementActionFeedback({
         type: "error",
@@ -1366,7 +1460,7 @@ export function ProjectWorkspaceShell({
         message: notice,
       });
 
-      await Promise.all([loadClarifications(), loadRequirements()]);
+      await Promise.all([loadClarifications(), loadRequirements(), loadBrief()]);
     } catch {
       setClarificationActionFeedback({
         type: "error",
@@ -1430,6 +1524,7 @@ export function ProjectWorkspaceShell({
         type: "info",
         message: `Missing decision "${updated.title}" marked as ${updated.status.replaceAll("_", " ")}.`,
       });
+      void loadBrief();
     } catch {
       const message = "Failed to reach /api/clarifications.";
       setClarificationActionFeedback({ type: "error", message });
@@ -1441,6 +1536,184 @@ export function ProjectWorkspaceShell({
         delete next[missingInfoId];
         return next;
       });
+    }
+  };
+
+  const requirementCodeById = React.useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const req of requirements) {
+      map[req.id] = req.code;
+    }
+    return map;
+  }, [requirements]);
+
+  const handleGenerateBrief = async (confirmRegenerate: boolean) => {
+    if (!project || isArchived || generatingBrief) return;
+
+    setBriefActionFeedback(null);
+    setGeneratingBrief(true);
+    try {
+      const response = await fetch("/api/brief", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId,
+          ...(briefTitleDraft.trim() ? { title: briefTitleDraft.trim() } : {}),
+          includeUnresolvedBlockers: !blockOnUnresolvedBrief,
+          ...(confirmRegenerate ? { confirmRegenerate: true } : {}),
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { brief?: RequirementBrief };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.brief) {
+        setBriefActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Brief generation returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const generated = payload.data.brief;
+      setBrief(generated);
+      setShowRegenerateConfirm(false);
+      setBriefTitleDraft("");
+      setBriefActionFeedback({
+        type: "info",
+        message: `Generated project brief version v${generated.version} from approved requirements and accepted clarifications.`,
+      });
+      await loadBrief();
+    } catch {
+      setBriefActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/brief.",
+      });
+    } finally {
+      setGeneratingBrief(false);
+    }
+  };
+
+  const handleSaveBriefSection = async (
+    sectionId: string,
+    content: string,
+    title?: string,
+  ) => {
+    if (!brief || isArchived || busyBriefSectionId || updatingBriefStatus) {
+      return;
+    }
+
+    setBriefActionFeedback(null);
+    setBusyBriefSectionId(sectionId);
+    try {
+      const response = await fetch("/api/brief", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          briefId: brief.id,
+          sectionId,
+          content,
+          ...(title !== undefined ? { title } : {}),
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { brief?: RequirementBrief };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.brief) {
+        setBriefActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Brief save returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const updated = payload.data.brief;
+      setBrief(updated);
+      setBriefActionFeedback({
+        type: "info",
+        message: `Saved section changes (v${updated.version}, last saved ${formatBriefTimestamp(updated.updatedAt)}).`,
+      });
+    } catch {
+      setBriefActionFeedback({
+        type: "error",
+        message: "Failed to save brief section via /api/brief.",
+      });
+    } finally {
+      setBusyBriefSectionId(null);
+    }
+  };
+
+  const handleUpdateBriefStatus = async (status: BriefStatus) => {
+    if (
+      !brief ||
+      brief.sections.length === 0 ||
+      isArchived ||
+      busyBriefSectionId ||
+      updatingBriefStatus
+    ) {
+      return;
+    }
+
+    setBriefActionFeedback(null);
+    setUpdatingBriefStatus(true);
+    try {
+      const response = await fetch("/api/brief", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          briefId: brief.id,
+          sectionId: brief.sections[0]!.id,
+          status,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { brief?: RequirementBrief };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.brief) {
+        setBriefActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Brief status update returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const updated = payload.data.brief;
+      setBrief(updated);
+      setBriefActionFeedback({
+        type: "info",
+        message:
+          updated.status === "finalized"
+            ? `Brief v${updated.version} finalized and locked against edits. Generate a new version to make future changes.`
+            : `Brief v${updated.version} marked as ${BRIEF_STATUS_BADGE[updated.status].label}.`,
+      });
+      await loadBrief();
+    } catch {
+      setBriefActionFeedback({
+        type: "error",
+        message: "Failed to update brief status via /api/brief.",
+      });
+    } finally {
+      setUpdatingBriefStatus(false);
     }
   };
 
@@ -1469,7 +1742,9 @@ export function ProjectWorkspaceShell({
                   : tab.id === "clarifications" &&
                       clarificationSummary.totalQuestions > 0
                     ? `${tab.label} (${clarificationSummary.totalQuestions})`
-                    : tab.label}
+                    : tab.id === "brief" && brief
+                      ? `${tab.label} (v${brief.version})`
+                      : tab.label}
               </span>
             </Button>
           );
@@ -2755,11 +3030,340 @@ export function ProjectWorkspaceShell({
       ) : null}
 
       {activeTab === "brief" ? (
-        <EmptyState
-          icon={FileText}
-          title="No requirement brief generated yet"
-          description="Generate a structured requirement brief once developers approve core requirements."
-        />
+        <div className="space-y-6">
+          <Card>
+            <CardHeader className="space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle className="text-base">
+                    {brief ? brief.title : "Editable Project Brief"}
+                  </CardTitle>
+                  <CardDescription>
+                    Deterministically assembled from developer-approved
+                    requirements, accepted clarifications, and unresolved
+                    decisions. Manual brief edits stay local to this brief
+                    version and never rewrite source records.
+                  </CardDescription>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {brief && !showRegenerateConfirm ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isArchived || generatingBrief}
+                      onClick={() => {
+                        setBriefActionFeedback(null);
+                        setShowRegenerateConfirm(true);
+                      }}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Regenerate Brief</span>
+                    </Button>
+                  ) : null}
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={loadingBrief}
+                    onClick={() => void loadBrief()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{loadingBrief ? "Loading..." : "Refresh"}</span>
+                  </Button>
+                </div>
+              </div>
+
+              {brief ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant="outline" className="font-mono">
+                    Version {brief.version}
+                    {briefVersionCount > 1
+                      ? ` (${briefVersionCount} revisions saved)`
+                      : ""}
+                  </Badge>
+                  <Badge variant={BRIEF_STATUS_BADGE[brief.status].variant}>
+                    {BRIEF_STATUS_BADGE[brief.status].label}
+                  </Badge>
+                  <Badge variant="success">
+                    Approved Scope: {brief.approvedRequirementIds.length} req(s)
+                  </Badge>
+                  <Badge
+                    variant={
+                      brief.unresolvedMissingInfoIds.length > 0
+                        ? "warning"
+                        : "secondary"
+                    }
+                  >
+                    Unresolved Decisions:{" "}
+                    {brief.unresolvedMissingInfoIds.length}
+                  </Badge>
+                  <span className="text-muted-foreground">
+                    Generated: {formatBriefTimestamp(brief.generatedAt)} · Last
+                    saved: {formatBriefTimestamp(brief.updatedAt)}
+                  </span>
+                </div>
+              ) : null}
+
+              {brief && !isArchived && brief.status !== "finalized" ? (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {brief.status === "draft" ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={updatingBriefStatus}
+                      onClick={() =>
+                        void handleUpdateBriefStatus("ready_for_review")
+                      }
+                    >
+                      Mark Ready for Review
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={updatingBriefStatus}
+                      onClick={() => void handleUpdateBriefStatus("draft")}
+                    >
+                      Return to Draft
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    disabled={updatingBriefStatus}
+                    onClick={() => void handleUpdateBriefStatus("finalized")}
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Finalize Brief Version</span>
+                  </Button>
+                </div>
+              ) : null}
+            </CardHeader>
+
+            {briefLoadFeedback ||
+            briefActionFeedback ||
+            formatBriefFreshnessNotice(briefFreshness) ? (
+              <CardContent className="pt-0 space-y-2">
+                {briefLoadFeedback ? (
+                  <p
+                    role="status"
+                    className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                  >
+                    {briefLoadFeedback}
+                  </p>
+                ) : null}
+                {briefActionFeedback ? (
+                  <p
+                    role="status"
+                    className={`rounded-md border px-3 py-2 text-xs ${
+                      briefActionFeedback.type === "error"
+                        ? "border-red-200 bg-red-50 text-red-800"
+                        : "border-blue-200 bg-blue-50 text-blue-800"
+                    }`}
+                  >
+                    {briefActionFeedback.message}
+                  </p>
+                ) : null}
+                {formatBriefFreshnessNotice(briefFreshness) ? (
+                  <p
+                    role="status"
+                    className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                  >
+                    {formatBriefFreshnessNotice(briefFreshness)}
+                  </p>
+                ) : null}
+              </CardContent>
+            ) : null}
+          </Card>
+
+          {showRegenerateConfirm && brief ? (
+            <Card className="border-amber-300 bg-amber-50/50">
+              <CardHeader className="space-y-1.5">
+                <CardTitle className="text-base text-amber-950">
+                  Confirm Brief Regeneration (Version {brief.version + 1})
+                </CardTitle>
+                <CardDescription className="text-amber-900">
+                  Regenerating builds a fresh Version {brief.version + 1} from
+                  current approved requirements, accepted clarifications, and
+                  unresolved decisions. Any manual section edits in Version{" "}
+                  {brief.version} will NOT automatically copy into Version{" "}
+                  {brief.version + 1}, though Version {brief.version} remains
+                  preserved in database history.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div className="space-y-1">
+                  <Label htmlFor="regenerate-brief-title">
+                    New Version Title (optional)
+                  </Label>
+                  <Input
+                    id="regenerate-brief-title"
+                    value={briefTitleDraft}
+                    onChange={(event) => setBriefTitleDraft(event.target.value)}
+                    placeholder={brief.title}
+                    maxLength={180}
+                    className="bg-background"
+                  />
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={blockOnUnresolvedBrief}
+                    onChange={(event) =>
+                      setBlockOnUnresolvedBrief(event.target.checked)
+                    }
+                  />
+                  <span>
+                    Block regeneration if unresolved missing decisions or pending
+                    clarifications still exist
+                  </span>
+                </label>
+              </CardContent>
+              <CardFooter className="flex flex-wrap items-center gap-2 border-t border-amber-200 pt-4">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isArchived || generatingBrief}
+                  onClick={() => void handleGenerateBrief(true)}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>
+                    {generatingBrief
+                      ? "Regenerating..."
+                      : `Confirm & Generate Version ${brief.version + 1}`}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={generatingBrief}
+                  onClick={() => {
+                    setShowRegenerateConfirm(false);
+                    setBriefTitleDraft("");
+                  }}
+                >
+                  Cancel
+                </Button>
+              </CardFooter>
+            </Card>
+          ) : null}
+
+          {loadingBrief && !brief ? (
+            <Card>
+              <CardContent className="py-8 text-center text-xs text-muted-foreground">
+                Loading project brief...
+              </CardContent>
+            </Card>
+          ) : !brief ? (
+            <Card>
+              <CardHeader className="space-y-2">
+                <CardTitle className="text-base">
+                  Generate Initial Project Brief
+                </CardTitle>
+                <CardDescription>
+                  No project brief has been saved yet. Approved requirements (
+                  {requirementSummary.approved}) will form confirmed scope, while
+                  open missing decisions (
+                  {clarificationSummary.openMissingInfoCount}) will appear as
+                  unresolved risks.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div className="space-y-1">
+                  <Label htmlFor="initial-brief-title">
+                    Brief Title (optional)
+                  </Label>
+                  <Input
+                    id="initial-brief-title"
+                    value={briefTitleDraft}
+                    disabled={isArchived || generatingBrief}
+                    onChange={(event) => setBriefTitleDraft(event.target.value)}
+                    placeholder={
+                      project
+                        ? `${project.name} — Approved Project Brief`
+                        : "Project Brief Title"
+                    }
+                    maxLength={180}
+                  />
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={blockOnUnresolvedBrief}
+                    disabled={isArchived || generatingBrief}
+                    onChange={(event) =>
+                      setBlockOnUnresolvedBrief(event.target.checked)
+                    }
+                  />
+                  <span>
+                    Block brief generation if unresolved missing decisions or
+                    pending clarification responses remain
+                  </span>
+                </label>
+                {requirementSummary.approved === 0 ? (
+                  <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+                    Approve at least one requirement on the Requirements tab
+                    before generating the project brief.
+                  </p>
+                ) : null}
+              </CardContent>
+              <CardFooter className="border-t border-border pt-4">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    isArchived ||
+                    generatingBrief ||
+                    requirementSummary.approved === 0
+                  }
+                  onClick={() => void handleGenerateBrief(false)}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>
+                    {generatingBrief
+                      ? "Generating Brief..."
+                      : "Generate Project Brief"}
+                  </span>
+                </Button>
+              </CardFooter>
+            </Card>
+          ) : (
+            <div className="space-y-4">
+              {brief.unresolvedMissingInfoIds.length > 0 ? (
+                <div
+                  role="status"
+                  className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                >
+                  This brief records{" "}
+                  <span className="font-semibold">
+                    {brief.unresolvedMissingInfoIds.length} unresolved decision(s)
+                  </span>{" "}
+                  in the Unresolved Decisions &amp; Missing Information section.
+                  Unresolved items remain excluded from confirmed project scope
+                  until clarified and approved.
+                </div>
+              ) : null}
+
+              {brief.sections.map((section) => (
+                <BriefSection
+                  key={section.id}
+                  section={section}
+                  editable={canEditBrief(brief, isArchived)}
+                  busy={busyBriefSectionId === section.id}
+                  requirementCodeById={requirementCodeById}
+                  onSave={handleSaveBriefSection}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       ) : null}
 
       {activeTab === "checklist" ? (
