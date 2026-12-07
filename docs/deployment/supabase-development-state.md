@@ -1,0 +1,320 @@
+# BriefReady — Live Supabase Development Database State
+
+**Inspection Date:** `2026-12-07` (`UTC 13:02–13:05` live catalog inspection)
+**Target Project:** `Brief Ready Development`
+**Project Ref:** `ubgompdlvsubvhatafao`
+**Region:** `ap-northeast-2`
+**Database Engine:** PostgreSQL `17.12.0.002` (`release_channel: ga`, status `ACTIVE_HEALTHY`, CLI `linked: true`)
+**Out-of-Scope Project:** Shared legacy project `goakutrlwnzyfevxcsip` (strictly excluded)
+
+---
+
+## Epistemic Basis & Scope Distinction
+
+This document separates verified live catalog evidence from migration intent and pending application work:
+
+- **Verified live database facts:** Directly observed via read-only `supabase projects list`, `supabase migration list --remote`, and read-only SQL queries against PostgreSQL system catalogs (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_namespace`, `pg_roles`, `information_schema.columns`, `supabase_migrations.schema_migrations`) on `ubgompdlvsubvhatafao`.
+- **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000008` (also exercised behavioral-live on `ubgompdlvsubvhatafao` in Phase 3.3.3).
+- **Application-level assumptions:** Next.js/TypeScript runtime usage expected in Phase 4 based on `src/types/database.ts`, Zod schemas in `src/lib/validation/`, and service stubs in `src/services/`.
+- **Unverified items:** End-to-end Next.js route persistence (`POST /api/analysis` and CRUD routes currently throw `501 NOT_IMPLEMENTED`) and live execution of service methods not yet wired to Supabase.
+
+---
+
+## 1. Project Identity & Live Baseline Snapshot
+
+### Linked Project Confirmation (`supabase projects list`)
+
+- `id` / `ref`: `ubgompdlvsubvhatafao` (`linked: true`)
+- `name`: `Brief Ready Development`
+- `region`: `ap-northeast-2`
+- `status`: `ACTIVE_HEALTHY`
+- `database.version`: `17.12.0.002` (`postgres_engine: 17`, `release_channel: ga`)
+
+### Live Table Row Count Snapshot (Verified `2026-12-07`)
+
+All rows currently present in `ubgompdlvsubvhatafao` originate from the synthetic Phase 3.3.3 behavioral security verification fixture (`b33p33_1796646353900_851a90`) pending Phase 3.3.4 teardown (`0` production or user rows):
+
+| Relation | Row Count | Notes |
+| :--- | :---: | :--- |
+| `auth.users` | `2` | Synthetic test users (`userA`, `userB`) retained by `ON DELETE RESTRICT` |
+| `public.projects` | `2` | Both synthetic test projects archived (`status = 'archived'`) |
+| `public.project_sources` | `2` | Run-referenced source records |
+| `public.analysis_runs` | `3` | `2` `completed`, `1` `failed` |
+| `public.analysis_run_sources` | `3` | Run-scoped source snapshots |
+| `public.requirements` | `6` | Lifecycle/evidence/supersession verification records |
+| `public.requirement_evidence` | `6` | Provenance-linked evidence records |
+| `public.requirement_briefs` | `1` | Test brief `v1` |
+| `public.readiness_assessments` | `1` | Test readiness snapshot |
+| `public.clarification_questions` | `1` | Referenced by approved evidence provenance (`23503` on delete) |
+| `public.clarification_responses` | `2` | `1` `approved`, `1` `pending_review` |
+| `public.missing_information` | `0` | Cleaned via user JWT |
+| `public.missing_information_requirements` | `0` | Cleaned via user JWT |
+| `public.checklist_tasks` | `0` | Cleaned via user JWT |
+
+---
+
+## 2. Migration History (`0` Pending, `0` Discrepancy)
+
+Both `supabase migration list --remote` and `SELECT version, name FROM supabase_migrations.schema_migrations` confirm all `9` local migration files match remote applied history identically:
+
+| Version | Migration Name | Local File (`supabase/migrations/`) | Verified Local SHA-256 | Remote Status |
+| :--- | :--- | :--- | :--- | :--- |
+| `20261205000001` | `initial_schema` | [`20261205000001_initial_schema.sql`](../../supabase/migrations/20261205000001_initial_schema.sql) | `6e5720105d8252989aedfc6c831d46af6d8ba78b237d449d7a0d27131d69f3d6` | Applied |
+| `20261207000001` | `fix_rls_and_trigger_hardening` | [`20261207000001_fix_rls_and_trigger_hardening.sql`](../../supabase/migrations/20261207000001_fix_rls_and_trigger_hardening.sql) | `d3fe39914ab33a3c97d4f8a2d3c098bc5a551ebc0c671ae65bd0a0b8349f50e3` | Applied |
+| `20261207000002` | `project_sources_and_analysis_runs` | [`20261207000002_project_sources_and_analysis_runs.sql`](../../supabase/migrations/20261207000002_project_sources_and_analysis_runs.sql) | `16c510781929f77438c74641a617c031aa95a1d06c86bcb1472a5ed77d141149` | Applied |
+| `20261207000003` | `requirements_lifecycle_evidence_and_conflicts` | [`20261207000003_requirements_lifecycle_evidence_and_conflicts.sql`](../../supabase/migrations/20261207000003_requirements_lifecycle_evidence_and_conflicts.sql) | `30040cf9457aedb86fdfd9883e0f7caaac98840a2bdab808052ae501b48b5b84` | Applied |
+| `20261207000004` | `readiness_metrics_and_checklist_refinements` | [`20261207000004_readiness_metrics_and_checklist_refinements.sql`](../../supabase/migrations/20261207000004_readiness_metrics_and_checklist_refinements.sql) | `1ec764529cdba9ccefe3e1baa201283b00dfef31e8854a0a38f9139aff262954` | Applied |
+| `20261207000005` | `transactional_rpcs` | [`20261207000005_transactional_rpcs.sql`](../../supabase/migrations/20261207000005_transactional_rpcs.sql) | `74dad2a2e97373852cbd91ede5c7fffdd2badb195d85641ac9b9fd36e3c36a80` | Applied |
+| `20261207000006` | `security_and_transactional_remediation` | [`20261207000006_security_and_transactional_remediation.sql`](../../supabase/migrations/20261207000006_security_and_transactional_remediation.sql) | `4d46b8bcf0f4795a8b77e9a1d209b76bf5102d63d311308f35e21be29582ab03` | Applied |
+| `20261207000007` | `role_grants_and_privilege_hardening` | [`20261207000007_role_grants_and_privilege_hardening.sql`](../../supabase/migrations/20261207000007_role_grants_and_privilege_hardening.sql) | `c0ce485c8b5b94a79e3abb93cda2d2bebf8e17e11e6c8db86dc6a796dbf6a58c` | Applied |
+| `20261207000008` | `fix_analysis_run_greatest_least` | [`20261207000008_fix_analysis_run_greatest_least.sql`](../../supabase/migrations/20261207000008_fix_analysis_run_greatest_least.sql) | `edf5f4d038f6c221ef7bb90f3a313e5c43f89453539a7c86a64624330699aa9c` | Applied |
+
+---
+
+## 3. Table & Relationship Inventory (13 Public Tables)
+
+All `13` tables reside in schema `public`, are owned by `postgres`, have `relrowsecurity = true` and `relforcerowsecurity = false`, and enforce `118` live constraints (`13` PK, `41` FK, `11` UNIQUE, `53` CHECK).
+
+### 3.1 `public.projects` (`10` columns)
+- **Columns:**
+  - `id uuid NOT NULL DEFAULT gen_random_uuid()` (PK)
+  - `owner_id uuid NOT NULL` -> `auth.users(id)` `ON DELETE CASCADE`
+  - `name text NOT NULL`
+  - `client_name text NULL`
+  - `summary text NOT NULL DEFAULT ''::text`
+  - `raw_input_text text NOT NULL DEFAULT ''::text` *(legacy single-input field)*
+  - `status text NOT NULL DEFAULT 'draft'::text`
+  - `readiness_score numeric(5,2) NULL` *(legacy cached score field)*
+  - `created_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`
+  - `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`
+- **Constraints:** `projects_pkey`, `projects_owner_id_fkey` (`CASCADE`), `projects_readiness_score_check` (`0..100`), `projects_status_check` (`draft | analyzing | awaiting_clarification | in_review | ready | archived`).
+
+### 3.2 `public.project_sources` (`10` columns)
+- **Columns:**
+  - `id uuid NOT NULL DEFAULT gen_random_uuid()` (PK)
+  - `project_id uuid NOT NULL` -> `projects(id)` `CASCADE`
+  - `owner_id uuid NOT NULL` -> `auth.users(id)` `CASCADE`
+  - `source_type text NOT NULL`, `source_label text NOT NULL`, `content_hash text NOT NULL`, `raw_text text NOT NULL`, `char_count integer NOT NULL`
+  - `created_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`
+- **Unique & Check Constraints:** `uq_project_sources_composite_ownership` `UNIQUE (id, project_id, owner_id)`, `uq_project_sources_dedup` `UNIQUE (project_id, source_type, source_label, content_hash)`; checks on `char_count >= 0`, non-empty `content_hash`, trimmed `source_label` (`1..160`), `source_type` (`transcript | document | email | note | clarification`).
+
+### 3.3 `public.analysis_runs` (`21` columns)
+- **Columns:**
+  - `id uuid NOT NULL DEFAULT gen_random_uuid()` (PK)
+  - `project_id uuid NOT NULL` -> `projects(id)` **`ON DELETE RESTRICT`**
+  - `owner_id uuid NOT NULL` -> `auth.users(id)` **`ON DELETE RESTRICT`**
+  - `idempotency_key text NOT NULL`, `request_hash text NOT NULL`
+  - `reanalysis_mode text NOT NULL DEFAULT 'append'::text`
+  - `status text NOT NULL DEFAULT 'running'::text`
+  - `project_summary_used text NULL`, `prompt_versions jsonb NOT NULL DEFAULT '{}'::jsonb`, `model_name text NOT NULL`
+  - `claim_token uuid NULL`, `attempt_number integer NOT NULL DEFAULT 1`, `lease_expires_at timestamptz NULL`
+  - `analysis_summary text NULL`, `result_summary jsonb NULL`, `error_code text NULL`, `error_message text NULL`
+  - `started_at timestamptz NULL DEFAULT timezone('utc'::text, now())`, `completed_at timestamptz NULL`
+  - `created_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`
+- **Unique & Check Constraints:** `uq_analysis_runs_project_owner_idempotency` `UNIQUE (project_id, owner_id, idempotency_key)`; checks `attempt_number >= 1`, `char_length(idempotency_key) 1..128`, `reanalysis_mode` (`append | supersede_pending`), non-empty `request_hash`, `status` (`running | completed | failed`), `chk_analysis_runs_active_lease_required`, `chk_analysis_runs_terminal_completion_time`.
+
+### 3.4 `public.analysis_run_sources` (`12` columns)
+- **Columns:**
+  - `id uuid NOT NULL DEFAULT gen_random_uuid()` (PK)
+  - `analysis_run_id uuid NOT NULL` -> `analysis_runs(id)` **`RESTRICT`**
+  - `project_source_id uuid NOT NULL` (composite FK `(project_source_id, project_id, owner_id)` -> `project_sources(id, project_id, owner_id)` **`RESTRICT`**)
+  - `project_id uuid NOT NULL` -> `projects(id)` **`RESTRICT`**
+  - `owner_id uuid NOT NULL` -> `auth.users(id)` **`RESTRICT`**
+  - `source_temp_key text NOT NULL`, `source_label text NOT NULL`, `source_type text NOT NULL`, `source_text text NOT NULL`, `character_count integer NOT NULL`, `order_index integer NOT NULL`
+  - `created_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`
+- **Unique & Check Constraints:** `uq_analysis_run_sources_authoritative_provenance` `UNIQUE (id, analysis_run_id, source_temp_key, project_id, owner_id, source_type, source_label)`, `uq_analysis_run_sources_evidence_composite` `UNIQUE (id, analysis_run_id, source_temp_key, project_id)`, `uq_analysis_run_sources_run_order` `UNIQUE (analysis_run_id, order_index)`, `uq_analysis_run_sources_run_temp_key` `UNIQUE (analysis_run_id, source_temp_key)`, plus partial functional unique index `uq_analysis_run_sources_type_label`; checks on `character_count >= 0`, `order_index >= 0`, `source_temp_key` (`1..60`), `source_label` (`1..140`), `source_type`.
+
+### 3.5 `public.requirements` (`29` columns)
+- **Columns:**
+  - Core: `id uuid NOT NULL DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `code text NOT NULL`, `title text NOT NULL`, `description text NOT NULL`, `category text NOT NULL`, `classification text NOT NULL`, `approval_status text NOT NULL DEFAULT 'pending'::text`
+  - Scoring: `scope_impact`, `time_cost_impact`, `dependency_impact`, `urgency`, `weighted_importance_score` (`numeric(4,2) NOT NULL`), `priority_band text NOT NULL DEFAULT 'medium'::text`, `importance_rationale text NULL`, `factor_rationales jsonb NULL`
+  - Review/Provenance/Conflicts: `reviewer_notes text NULL`, `approved_by uuid NULL` (`SET NULL` -> `auth.users(id)`), `approved_at timestamptz NULL`, `analysis_run_id uuid NULL` (`RESTRICT` -> `analysis_runs(id)`), `ambiguity_notes text NULL`, `superseded_by_run_id uuid NULL` (`RESTRICT` -> `analysis_runs(id)`), `superseded_at timestamptz NULL`, `conflicts_with_requirement_id uuid NULL` (`SET NULL` -> `requirements(id)`), `conflict_kind text NULL`, `conflict_note text NULL`
+  - Timestamps: `created_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`
+- **Unique & Check Constraints:** `requirements_project_id_code_key` `UNIQUE (project_id, code)`; enum checks for `category`, `classification`, `approval_status` (`pending | approved | rejected | needs_revision | superseded`), `priority_band`, `conflict_kind` (`duplicate_candidate | contradiction_candidate`); numeric checks `0..10` on factors & weighted score; `chk_requirements_superseded_lineage`; `chk_requirements_conflict_metadata`; plus `NOT VALID` length checks `chk_requirements_title_nonempty` (`1..200`) and `chk_requirements_description_nonempty` (`1..4000`).
+
+### 3.6 `public.requirement_evidence` (`17` columns)
+- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `requirement_id uuid NOT NULL` (`CASCADE`), `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `source_type text NOT NULL`, `source_label text NOT NULL`, `excerpt text NOT NULL`, `location_hint text NULL`, `confidence_note text NULL`, `created_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`, `analysis_run_id uuid NULL` (`RESTRICT`), `analysis_run_source_id uuid NULL` (`RESTRICT`), `source_temp_key text NULL`, `project_source_id uuid NULL`, `clarification_response_id uuid NULL` (`RESTRICT` -> `clarification_responses(id)`), `start_offset integer NULL`, `end_offset integer NULL`.
+- **Composite Provenance FKs:** `fk_requirement_evidence_authoritative_run_slot` -> `analysis_run_sources(id, analysis_run_id, source_temp_key, project_id, owner_id, source_type, source_label)` **`RESTRICT`**; `fk_requirement_evidence_project_source_owned` -> `project_sources(id, project_id, owner_id)` **`RESTRICT`**.
+- **Check Constraints:** `chk_requirement_evidence_ai_provenance_all_or_none`, `chk_requirement_evidence_clarification_provenance`, `chk_requirement_evidence_offsets`, `requirement_evidence_source_type_check`, plus `NOT VALID` checks `chk_requirement_evidence_clarification_requires_response`, `chk_requirement_evidence_excerpt_nonempty` (`1..2000`), `chk_requirement_evidence_source_label_nonempty` (`1..160`).
+
+### 3.7 `public.missing_information` (`15` columns)
+- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `title text NOT NULL`, `description text NOT NULL`, `impact_summary text NOT NULL`, `severity text NOT NULL`, `status text NOT NULL DEFAULT 'open'::text`, `related_requirement_ids uuid[] NOT NULL DEFAULT '{}'::uuid[]`, `created_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`, `analysis_run_id uuid NULL` (`RESTRICT`), `suggested_question text NULL`, `resolution_note text NULL`, `resolved_at timestamptz NULL`.
+- **Checks:** `missing_information_severity_check` (`low | medium | high | critical`), `missing_information_status_check` (`open | clarification_requested | resolved | dismissed`).
+
+### 3.8 `public.missing_information_requirements` (`5` columns)
+- **Columns:** `missing_info_id uuid NOT NULL` (`CASCADE` -> `missing_information`), `requirement_id uuid NOT NULL` (`CASCADE` -> `requirements`), `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `created_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`.
+- **PK:** `(missing_info_id, requirement_id)`.
+
+### 3.9 `public.clarification_questions` (`13` columns)
+- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `missing_info_id uuid NULL` (`SET NULL` -> `missing_information`), `requirement_id uuid NULL` (`SET NULL` -> `requirements`), `question text NOT NULL`, `context text NOT NULL DEFAULT ''::text`, `recipient_role text NULL`, `status text NOT NULL DEFAULT 'draft'::text`, `created_at`, `updated_at`, `analysis_run_id uuid NULL` (`RESTRICT` -> `analysis_runs`), `associated_requirement_ids uuid[] NOT NULL DEFAULT '{}'::uuid[]`.
+- **Checks:** `clarification_questions_status_check` (`draft | sent | answered_pending_review | accepted | rejected`).
+
+### 3.10 `public.clarification_responses` (`12` columns)
+- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `question_id uuid NOT NULL` (`CASCADE` -> `clarification_questions`), `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `responder_name text NULL`, `response_text text NOT NULL`, `submitted_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`, `review_status text NOT NULL DEFAULT 'pending_review'::text`, `reviewed_by uuid NULL` (`SET NULL` -> `auth.users`), `reviewed_at timestamptz NULL`, `review_notes text NULL`, `evidence_target_requirement_ids uuid[] NOT NULL DEFAULT '{}'::uuid[]`.
+- **Checks:** `clarification_responses_review_status_check` (`pending_review | approved | rejected | needs_followup`), `chk_clarification_responses_targets_require_approved`, `chk_clarification_responses_text_nonempty` (`1..5000`, `NOT VALID`).
+
+### 3.11 `public.requirement_briefs` (`12` columns)
+- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `version integer NOT NULL DEFAULT 1`, `status text NOT NULL DEFAULT 'draft'::text`, `title text NOT NULL`, `summary text NOT NULL DEFAULT ''::text`, `sections jsonb NOT NULL DEFAULT '[]'::jsonb`, `approved_requirement_ids uuid[] NOT NULL DEFAULT '{}'::uuid[]`, `unresolved_missing_info_ids uuid[] NOT NULL DEFAULT '{}'::uuid[]`, `generated_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`.
+- **Unique & Checks:** `uq_requirement_briefs_project_version` `UNIQUE (project_id, version)`; `requirement_briefs_version_check` (`version >= 1`), `requirement_briefs_status_check` (`draft | ready_for_review | finalized`).
+
+### 3.12 `public.checklist_tasks` (`13` columns)
+- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `requirement_id uuid NOT NULL` (`CASCADE` -> `requirements`), `owner_id uuid NOT NULL` (`CASCADE`), `title text NOT NULL`, `description text NOT NULL DEFAULT ''::text`, `status text NOT NULL DEFAULT 'todo'::text`, `priority text NOT NULL DEFAULT 'medium'::text`, `importance_score numeric(4,2) NOT NULL`, `assignee_name text NULL`, `due_date date NULL`, `created_at`, `updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`.
+- **Checks:** `status` (`todo | in_progress | blocked | done`), `priority` (`low | medium | high | critical`), `importance_score` (`0..10`).
+
+### 3.13 `public.readiness_assessments` (`9` columns)
+- **Columns:** `id uuid DEFAULT gen_random_uuid()`, `project_id uuid NOT NULL` (`CASCADE`), `owner_id uuid NOT NULL` (`CASCADE`), `score numeric(5,2) NOT NULL`, `status text NOT NULL`, `is_brief_ready boolean NOT NULL DEFAULT false`, `reasons jsonb NOT NULL DEFAULT '[]'::jsonb`, `assessed_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())`, `metrics jsonb NOT NULL DEFAULT '{}'::jsonb`.
+- **Checks:** `readiness_assessments_score_check` (`0..100`), `readiness_assessments_status_check` (`not_ready | needs_clarification | partially_ready | ready`).
+
+---
+
+## 4. RPC & Database Function Inventory (`20` Functions in `public`)
+
+Live inspection confirms `20` functions exist in `public`, all owned by `postgres`, all configured with `SET search_path = ""`, and **zero** functions contain `pg_catalog.greatest` or `pg_catalog.least`.
+
+### 4.1 Client-Callable `SECURITY DEFINER` RPCs (`13` functions — `EXECUTE` granted only to `authenticated`)
+
+| Function | Exact Parameters & Defaults | Return Type | Volatility | `PUBLIC`/`anon`/`service_role` `EXECUTE` |
+| :--- | :--- | :--- | :---: | :---: |
+| `claim_analysis_run` | `(p_project_id uuid, p_idempotency_key text, p_request_hash text, p_reanalysis_mode text DEFAULT 'append'::text, p_model_name text DEFAULT ''::text, p_prompt_versions jsonb DEFAULT '{}'::jsonb, p_sources jsonb DEFAULT '[]'::jsonb, p_lease_seconds integer DEFAULT 300)` | `jsonb` | `v` | `false` |
+| `renew_analysis_run_lease` | `(p_run_id uuid, p_claim_token uuid, p_attempt_number integer, p_extend_seconds integer DEFAULT 120)` | `timestamptz` | `v` | `false` |
+| `complete_analysis_run_persistence` | `(p_run_id uuid, p_claim_token uuid, p_attempt_number integer, p_analysis_summary text, p_requirements jsonb, p_missing_decisions jsonb DEFAULT '[]'::jsonb, p_clarification_questions jsonb DEFAULT '[]'::jsonb)` | `jsonb` | `v` | `false` |
+| `fail_analysis_run` | `(p_run_id uuid, p_claim_token uuid, p_attempt_number integer, p_error_code text, p_error_message text)` | `boolean` | `v` | `false` |
+| `review_requirement_approval` | `(p_requirement_id uuid, p_approval_status text, p_reviewer_notes text DEFAULT NULL::text, p_clear_notes boolean DEFAULT false)` | `requirements` | `v` | `false` |
+| `create_requirement_with_evidence` | `(p_project_id uuid, p_title text, p_description text, p_category text, p_classification text, p_scope_impact numeric, p_time_cost_impact numeric, p_dependency_impact numeric, p_urgency numeric, p_weighted_importance_score numeric, p_priority_band text, p_importance_rationale text DEFAULT NULL::text, p_factor_rationales jsonb DEFAULT NULL::jsonb, p_ambiguity_notes text DEFAULT NULL::text, p_evidence jsonb DEFAULT '[]'::jsonb)` | `requirements` | `v` | `false` |
+| `update_requirement_details` | `(p_requirement_id uuid, p_title text DEFAULT NULL::text, p_description text DEFAULT NULL::text, p_category text DEFAULT NULL::text, p_classification text DEFAULT NULL::text, p_scope_impact numeric DEFAULT NULL::numeric, p_time_cost_impact numeric DEFAULT NULL::numeric, p_dependency_impact numeric DEFAULT NULL::numeric, p_urgency numeric DEFAULT NULL::numeric, p_weighted_importance_score numeric DEFAULT NULL::numeric, p_priority_band text DEFAULT NULL::text, p_importance_rationale text DEFAULT NULL::text, p_factor_rationales jsonb DEFAULT NULL::jsonb, p_ambiguity_notes text DEFAULT NULL::text)` | `requirements` | `v` | `false` |
+| `add_client_instruction_evidence` | `(p_requirement_id uuid, p_source_type text, p_source_label text, p_excerpt text, p_location_hint text DEFAULT NULL::text, p_confidence_note text DEFAULT NULL::text)` | `requirement_evidence` | `v` | `false` |
+| `review_clarification_response_atomic` | `(p_response_id uuid, p_review_status text, p_review_notes text DEFAULT NULL::text, p_evidence_target_requirement_ids uuid[] DEFAULT '{}'::uuid[])` | `jsonb` | `v` | `false` |
+| `compute_project_readiness_metrics` | `(p_project_id uuid)` | `jsonb` | `s` | `false` |
+| `record_readiness_assessment` | `(p_project_id uuid, p_score numeric, p_status text, p_is_brief_ready boolean, p_metrics jsonb, p_reasons jsonb, p_assessed_at timestamptz DEFAULT timezone('utc'::text, now()))` | `readiness_assessments` | `v` | `false` |
+| `create_requirement_brief_version` | `(p_project_id uuid, p_title text, p_summary text, p_sections jsonb, p_approved_requirement_ids uuid[], p_unresolved_missing_info_ids uuid[] DEFAULT '{}'::uuid[], p_status text DEFAULT 'draft'::text)` | `requirement_briefs` | `v` | `false` |
+| `update_requirement_brief_section` | `(p_brief_id uuid, p_section_id text, p_title text DEFAULT NULL::text, p_content text DEFAULT NULL::text, p_status text DEFAULT NULL::text)` | `requirement_briefs` | `v` | `false` |
+
+### 4.2 Internal Workflow & Trigger Functions (`7` functions — Zero `EXECUTE` for `PUBLIC`, `anon`, `authenticated`, `service_role`)
+
+| Function | Return Type | `SECURITY DEFINER` | Owner / `search_path` | ACL (`raw_acl`) |
+| :--- | :--- | :---: | :--- | :--- |
+| `supersede_pending_requirements(p_project_id uuid, p_superseded_by_run_id uuid)` | `uuid[]` | `true` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
+| `set_updated_at()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
+| `enforce_checklist_requirement_approved()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
+| `enforce_clarification_question_associations()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
+| `enforce_clarification_response_lifecycle()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
+| `enforce_requirement_evidence_provenance()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
+| `enforce_requirement_lifecycle_invariants()` | `trigger` | `false` | `postgres` / `search_path=""` | `[postgres=X/postgres]` |
+
+---
+
+## 5. RLS & Privilege Matrix
+
+### 5.1 Schema `public` & Role Attributes
+
+- **`public` schema ACL (`raw_acl`):** `pg_database_owner=UC/pg_database_owner`, `postgres=U/pg_database_owner`, `authenticated=U/pg_database_owner`.
+  - `authenticated`: `USAGE = true`, `CREATE = false`
+  - `PUBLIC`, `anon`, `service_role`: `USAGE = false`, `CREATE = false`
+- **Role `rolbypassrls` status (`pg_roles`):**
+  - `postgres`: `rolbypassrls = true` (`rolcanlogin = true`, `rolcreatedb = true`, `rolcreaterole = true`, `rolsuper = false`)
+  - `service_role`: `rolbypassrls = true` (role-level attribute retained by Supabase managed role; practically blocked from PostgREST `public.*` access because `000007` revoked schema/table/function privileges)
+  - `anon`, `authenticated`, `authenticator`: `rolbypassrls = false`
+
+### 5.2 Table Privilege & RLS Policy Summary (`13` Tables)
+
+`PUBLIC`, `anon`, and `service_role` have **`false` on every `SELECT / INSERT / UPDATE / DELETE` privilege** across all `13` tables (`public_any = false` everywhere). Every policy targets `{authenticated}` (`PERMISSIVE`) and scopes rows to `auth.uid() = owner_id`.
+
+| Table | RLS Enabled / Forced | `authenticated` Table Privileges | Live RLS Policies (`25` total) |
+| :--- | :---: | :--- | :--- |
+| `projects` | `true / false` | `SELECT, INSERT, UPDATE` *(no `DELETE`)* | `SELECT`, `INSERT`, `UPDATE` (`auth.uid() = owner_id`) |
+| `missing_information` | `true / false` | `SELECT, INSERT, UPDATE, DELETE` | `SELECT`, `INSERT` (owned project check), `UPDATE` (owned project check), `DELETE` |
+| `missing_information_requirements` | `true / false` | `SELECT, INSERT, DELETE` *(no `UPDATE`)* | `SELECT`, `INSERT` (owned parent checks), `DELETE` |
+| `clarification_questions` | `true / false` | `SELECT, INSERT, UPDATE, DELETE` | `SELECT`, `INSERT` (owned project/missing_info/req checks), `UPDATE`, `DELETE` |
+| `clarification_responses` | `true / false` | `SELECT, INSERT` *(no `UPDATE`, `DELETE`)* | `SELECT`; `INSERT` requires `review_status = 'pending_review'`, null review fields, empty `evidence_target_requirement_ids`, and owned question |
+| `checklist_tasks` | `true / false` | `SELECT, INSERT, UPDATE, DELETE` | `SELECT`, `INSERT` (owned req check), `UPDATE` (owned req check), `DELETE` |
+| `project_sources` | `true / false` | `SELECT` only | `SELECT` (`auth.uid() = owner_id`) |
+| `analysis_runs` | `true / false` | `SELECT` only | `SELECT` (`auth.uid() = owner_id`) |
+| `analysis_run_sources` | `true / false` | `SELECT` only | `SELECT` (`auth.uid() = owner_id`) |
+| `requirements` | `true / false` | `SELECT` only | `SELECT` (`auth.uid() = owner_id`) |
+| `requirement_evidence` | `true / false` | `SELECT` only | `SELECT` (`auth.uid() = owner_id`) |
+| `requirement_briefs` | `true / false` | `SELECT` only | `SELECT` (`auth.uid() = owner_id`) |
+| `readiness_assessments` | `true / false` | `SELECT` only | `SELECT` (`auth.uid() = owner_id`) |
+
+---
+
+## 6. Trigger & Index Inventory
+
+### 6.1 Active Triggers (`13` Triggers Across `public`, All Enabled `O`)
+
+- **`set_updated_at()` `BEFORE UPDATE` triggers (`8`):** `trg_analysis_runs_updated_at`, `trg_checklist_tasks_updated_at`, `trg_clarification_questions_updated_at`, `trg_missing_info_updated_at`, `trg_project_sources_updated_at`, `trg_projects_updated_at`, `trg_requirement_briefs_updated_at`, `trg_requirements_updated_at`.
+- **Invariant / Security Triggers (`5`):**
+  - `checklist_tasks.trg_checklist_tasks_require_approved` (`BEFORE INSERT OR UPDATE OF requirement_id, project_id, owner_id`) -> `enforce_checklist_requirement_approved()`
+  - `clarification_questions.trg_clarification_questions_associations` (`BEFORE INSERT OR UPDATE`) -> `enforce_clarification_question_associations()`
+  - `clarification_responses.trg_clarification_responses_lifecycle` (`BEFORE INSERT OR UPDATE`) -> `enforce_clarification_response_lifecycle()`
+  - `requirement_evidence.trg_requirement_evidence_provenance` (`BEFORE INSERT OR UPDATE`) -> `enforce_requirement_evidence_provenance()`
+  - `requirements.trg_requirements_lifecycle_invariants` (`BEFORE INSERT OR UPDATE`) -> `enforce_requirement_lifecycle_invariants()`
+
+### 6.2 Indexes (`70` Indexes Total, All `btree`)
+
+- `analysis_run_sources` (`9`): PK `id`, `uq_analysis_run_sources_authoritative_provenance`, `uq_analysis_run_sources_evidence_composite`, `uq_analysis_run_sources_run_order`, `uq_analysis_run_sources_run_temp_key`, unique functional index `uq_analysis_run_sources_type_label (analysis_run_id, source_type, lower(btrim(source_label)))`, plus `owner_id`, `project_id`, `project_source_id`.
+- `analysis_runs` (`5`): PK `id`, `uq_analysis_runs_project_owner_idempotency`, `(project_id, created_at DESC)`, `owner_id`, partial `idx_analysis_runs_running_lease` (`WHERE status = 'running'`).
+- `checklist_tasks` (`5`): PK `id`, `owner_id`, `project_id`, `requirement_id`, `idx_checklist_tasks_project_status_importance (project_id, status, importance_score DESC)`.
+- `clarification_questions` (`6`): PK `id`, `owner_id`, `project_id`, plus partial indexes on `analysis_run_id`, `missing_info_id`, `requirement_id` (`WHERE ... IS NOT NULL`).
+- `clarification_responses` (`4`): PK `id`, `owner_id`, `question_id`, `idx_clarification_responses_project_review (project_id, review_status)`.
+- `missing_information` (`4`): PK `id`, `owner_id`, `project_id`, partial `idx_missing_info_analysis_run_id`.
+- `missing_information_requirements` (`4`): PK `(missing_info_id, requirement_id)`, `owner_id`, `project_id`, `requirement_id`.
+- `project_sources` (`5`): PK `id`, `uq_project_sources_composite_ownership`, `uq_project_sources_dedup`, `owner_id`, `(project_id, created_at DESC)`.
+- `projects` (`3`): PK `id`, `owner_id`, `(owner_id, status)`.
+- `readiness_assessments` (`4`): PK `id`, `owner_id`, `project_id`, `(project_id, assessed_at DESC)`.
+- `requirement_briefs` (`4`): PK `id`, `uq_requirement_briefs_project_version`, `owner_id`, `project_id`.
+- `requirement_evidence` (`8`): PK `id`, partial unique `uq_requirement_evidence_clarification_target (clarification_response_id, requirement_id) WHERE clarification_response_id IS NOT NULL`, `owner_id`, `project_id`, `requirement_id`, plus partial indexes on `analysis_run_id`, `analysis_run_source_id`, `clarification_response_id`.
+- `requirements` (`9`): PK `id`, `requirements_project_id_code_key`, `owner_id`, `project_id`, `idx_requirements_project_approval`, partial `idx_requirements_active_denominator` (`WHERE approval_status <> ALL (ARRAY['rejected', 'superseded'])`), plus partial indexes on `analysis_run_id`, `superseded_by_run_id`, `conflicts_with_requirement_id`.
+
+---
+
+## 7. Application-to-Database Compatibility Findings
+
+### 7.1 `src/types/database.ts` Catalog Parity (`0` Schema Drift)
+
+Automated catalog comparison between the live database and [`src/types/database.ts`](../../src/types/database.ts) confirms:
+- **Tables & Columns:** All `13` tables and all `178` columns match 1:1 with `missing_in_ts = []` and `extra_in_ts = []`.
+- **Nullability & `Insert` Optionality:** `0` mismatches across all `13` `Row` and `Insert` definitions.
+- **RPC Names, Parameter Names, Defaults & Return Types:** All `13` client RPCs match live `pg_proc` parameter names, ordering, optionality defaults, and return types. Trigger functions (`6`) and `supersede_pending_requirements()` (`1`) are intentionally excluded from `Database["public"]["Functions"]`.
+
+### 7.2 Application Contract & Phase 4 Integration Discrepancies
+
+1. **All backend services & route persistence remain `501` stubs:**
+   - Static inspection confirms `0` live `.from()` or `.rpc()` Supabase queries exist in `src/` yet. Every service class (`SupabaseProjectService`, `SupabaseRequirementService`, `SupabaseClarificationService`, `SupabaseBriefService`, `SupabaseChecklistService`, `SupabaseReadinessService`, `GeminiExtractionService`, `GeminiClassificationService`, `GeminiMissingInfoService`) currently throws `NotImplementedServiceError` (`501`).
+2. **`createSupabaseAdminClient()` incompatibility by design:**
+   - [`src/lib/supabase/server.ts`](../../src/lib/supabase/server.ts) still exports `createSupabaseAdminClient()` (`SUPABASE_SERVICE_ROLE_KEY`), which receives `42501 permission denied for schema public` on all `public.*` tables and RPCs under `000007`. Currently it has `0` callers in `src/`; Phase 4 services must exclusively use `createSupabaseServerClient()`.
+3. **`createRequirementInputSchema` vs `create_requirement_with_evidence()` RPC:**
+   - [`createRequirementInputSchema`](../../src/lib/validation/requirement.ts) accepts client-supplied `code` and optional `evidence`, whereas `authenticated` cannot `INSERT` directly into `requirements` (`42501`) and `create_requirement_with_evidence()` generates `REQ-###` server-side while also accepting optional `p_factor_rationales` and `p_ambiguity_notes` not present on `createRequirementInputSchema`.
+4. **`requirementApprovalActionSchema` vs `review_requirement_approval()` RPC:**
+   - [`requirementApprovalActionSchema`](../../src/lib/validation/requirement.ts) sends `{ requirementId, approvalStatus, reviewerNotes? }` without `p_clear_notes boolean`. The Phase 4 requirement service must set `p_clear_notes: input.reviewerNotes === null` explicitly.
+5. **`generateBriefInputSchema` / `updateBriefSectionInputSchema` vs Brief RPCs:**
+   - [`generateBriefInputSchema`](../../src/lib/validation/brief.ts) defines `includeUnresolvedBlockers`, which [`src/app/api/brief/route.ts`](../../src/app/api/brief/route.ts) does not forward to `briefService.generateBrief(ctx, projectId, title?)`.
+   - [`updateBriefSectionInputSchema`](../../src/lib/validation/brief.ts) omits brief `status`, whereas `update_requirement_brief_section` accepts optional `p_status` (default `NULL` preserves current status).
+6. **`createChecklistTaskInputSchema` vs `public.checklist_tasks`:**
+   - [`createChecklistTaskInputSchema`](../../src/lib/validation/checklist.ts) omits `importanceScore`, whereas `checklist_tasks.importance_score` is `NOT NULL` (`numeric(4,2)`) with no SQL default, and `dueDate` uses `.max(40)` rather than strict `YYYY-MM-DD` date syntax for PostgreSQL `date`. Phase 4 must resolve `importance_score` from the parent approved requirement (`weighted_importance_score`).
+7. **Domain hydration joins required by `src/types/domain.ts`:**
+   - `MissingInformation.clarificationQuestionId` must be hydrated from `clarification_questions.missing_info_id` (`public.missing_information` has no such column).
+   - `Requirement.evidence` and `Requirement.clarificationIds` come from child/related tables (`requirement_evidence`, `clarification_questions`).
+8. **Legacy columns retained for migration compatibility:**
+   - `projects.raw_input_text`, `projects.readiness_score`, `missing_information.related_requirement_ids`, `clarification_questions.requirement_id`, `clarification_questions.missing_info_id`, `requirement_evidence.start_offset`, and `requirement_evidence.end_offset`.
+   - Note also `projects` has `UPDATE` granted to `authenticated` without a SQL trigger preventing direct mutation of `projects.status` or `projects.readiness_score`; lifecycle validity relies on application domain logic and route validation.
+9. **`projects.Relationships` typing:**
+   - In [`src/types/database.ts`](../../src/types/database.ts), `projects.Relationships` uses `TableRelationship[]` instead of explicit tuple literals, though foreign keys pointing into `projects` are typed on child tables.
+
+---
+
+## 8. Known Limitations & Unresolved Discrepancies
+
+1. **Residual Phase 3.3.3 Test Fixture (`29` rows):** `2` archived synthetic test projects, `2` `@example.test` auth users, and `25` child test records remain in `ubgompdlvsubvhatafao` awaiting approved Phase 3.3.4 dependency-ordered cleanup.
+2. **Six `NOT VALID` CHECK constraints:** Six string-length / clarification-provenance CHECK constraints (added in `000003`/`000006`) remain marked `NOT VALID` in `pg_constraint` (all future writes are still checked, though pre-existing legacy rows are not re-validated unless `VALIDATE CONSTRAINT` runs later).
+3. **`relforcerowsecurity = false`:** RLS is enabled on all `13` tables without `FORCE ROW LEVEL SECURITY`; `postgres` (`postgres`-owned `SECURITY DEFINER` RPCs) intentionally enforces ownership explicitly in PL/pgSQL.
+4. **PostgreSQL `numeric` JSON coercion note:** `numeric(4,2)` and `numeric(5,2)` columns map to TypeScript `number` in `src/types/database.ts` and should be tested cleanly through PostgREST during Phase 4 integration.
+
+---
+
+## 9. Verification Commands & Inspection Methodology
+
+All database observations were gathered read-only against `ubgompdlvsubvhatafao` without printing secrets or altering database/repository files:
+- Project & migration verification: `supabase projects list`, `supabase migration list --remote`, and `supabase db query --remote --read-only -o json "SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version;"`
+- Schema & catalog inspection: read-only SQL queries via `supabase db query --remote --read-only -o json` reading `pg_class`, `pg_namespace`, `pg_attribute`, `information_schema.columns`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_roles`, and `aclexplode(...)`.
+- Migration checksum check: `shasum -a 256 supabase/migrations/*.sql`
+- Application compatibility check: inspected [`src/types/database.ts`](../../src/types/database.ts), [`src/types/domain.ts`](../../src/types/domain.ts), [`src/types/enums.ts`](../../src/types/enums.ts), `src/lib/validation/*.ts`, `src/services/**/*.ts`, `src/app/api/**/route.ts`, and `src/lib/scoring/readiness.ts`.
