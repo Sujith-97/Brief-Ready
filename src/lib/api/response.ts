@@ -95,11 +95,36 @@ export function apiNotImplemented(
   );
 }
 
+export const MAX_JSON_BODY_BYTES = 256 * 1024;
+
 export async function parseJsonBody(
   request: Request,
 ): Promise<{ ok: true; body: unknown } | { ok: false; response: NextResponse<ApiErrorResponse> }> {
   try {
-    const body: unknown = await request.json();
+    const rawText = await request.text();
+    if (!rawText.trim()) {
+      return {
+        ok: false,
+        response: apiError(
+          "VALIDATION_ERROR",
+          "Request body must be valid JSON.",
+          400,
+        ),
+      };
+    }
+
+    if (Buffer.byteLength(rawText, "utf8") > MAX_JSON_BODY_BYTES) {
+      return {
+        ok: false,
+        response: apiError(
+          "VALIDATION_ERROR",
+          "Request payload exceeds maximum allowed size.",
+          413,
+        ),
+      };
+    }
+
+    const body: unknown = JSON.parse(rawText);
     return { ok: true, body };
   } catch {
     return {

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { cache } from "react";
 import type { User } from "@supabase/supabase-js";
 import type { NextResponse } from "next/server";
 import {
@@ -14,23 +15,30 @@ export interface AuthenticatedContext {
   user: User;
 }
 
-export async function getAuthenticatedUser(): Promise<
+type AuthLookupResult =
   | { status: "authenticated"; user: User }
   | { status: "unauthenticated" }
-  | { status: "unconfigured" }
-> {
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return { status: "unconfigured" };
-  }
+  | { status: "unconfigured" };
 
-  const { data, error } = await supabase.auth.getUser();
-  if (error || !data.user) {
-    return { status: "unauthenticated" };
-  }
+const withRequestCache: <T extends () => Promise<AuthLookupResult>>(
+  fn: T,
+) => T = typeof cache === "function" ? cache : (fn) => fn;
 
-  return { status: "authenticated", user: data.user };
-}
+export const getAuthenticatedUser = withRequestCache(
+  async (): Promise<AuthLookupResult> => {
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) {
+      return { status: "unconfigured" };
+    }
+
+    const { data, error } = await supabase.auth.getUser();
+    if (error || !data.user) {
+      return { status: "unauthenticated" };
+    }
+
+    return { status: "authenticated", user: data.user };
+  },
+);
 
 export async function requireAuthenticatedUser(): Promise<
   | { ok: true; user: User }
@@ -39,16 +47,21 @@ export async function requireAuthenticatedUser(): Promise<
   const authResult = await getAuthenticatedUser();
 
   if (authResult.status === "unconfigured") {
+    const isProd = process.env.NODE_ENV === "production";
     return {
       ok: false,
       response: apiConfigurationError(
-        "Supabase Cloud environment variables are not configured.",
-        {
-          requiredEnvVars: [
-            "NEXT_PUBLIC_SUPABASE_URL",
-            "NEXT_PUBLIC_SUPABASE_ANON_KEY",
-          ],
-        },
+        isProd
+          ? "Authentication service is temporarily unavailable."
+          : "Supabase Cloud environment variables are not configured.",
+        isProd
+          ? undefined
+          : {
+              requiredEnvVars: [
+                "NEXT_PUBLIC_SUPABASE_URL",
+                "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+              ],
+            },
       ),
     };
   }
