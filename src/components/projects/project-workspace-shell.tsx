@@ -20,6 +20,20 @@ import {
 } from "lucide-react";
 import { EmptyState } from "@/components/layout/empty-state";
 import { ReadinessPanel } from "@/components/checklist/ReadinessPanel";
+import {
+  ClarificationCard,
+  type ReviewResponseActionOptions,
+  type UpdateQuestionActionPayload,
+} from "@/components/clarifications/ClarificationCard";
+import {
+  buildClarificationComposerDefaults,
+  buildClarificationSummary,
+  groupClarificationsByStatus,
+  resolveEligibleEvidenceTargetRequirements,
+  toggleEvidenceTargetSelection,
+  upsertClarificationQuestion,
+  upsertMissingInformationItem,
+} from "@/components/clarifications/clarification-helpers";
 import { MissingInformationCard } from "@/components/requirements/MissingInformationCard";
 import { RequirementCard } from "@/components/requirements/RequirementCard";
 import {
@@ -55,10 +69,14 @@ import {
   updateProjectSourceInputSchema,
 } from "@/lib/validation";
 import type {
+  ClarificationQuestion,
+  ClarificationReviewStatus,
+  ClarificationStatus,
   ClientInstructionSourceType,
   DeveloperApprovalStatus,
   DeveloperReviewDecisionStatus,
   MissingInformation,
+  MissingInfoStatus,
   Project,
   ProjectDetailResult,
   ProjectSource,
@@ -216,6 +234,42 @@ export function ProjectWorkspaceShell({
   >({});
   const busyRequirementRef = React.useRef<Record<string, boolean>>({});
 
+  // Clarification workflow state
+  const [clarifications, setClarifications] = React.useState<
+    ClarificationQuestion[]
+  >([]);
+  const [loadingClarifications, setLoadingClarifications] =
+    React.useState(true);
+  const [clarificationsLoadFeedback, setClarificationsLoadFeedback] =
+    React.useState<string | null>(null);
+  const [clarificationActionFeedback, setClarificationActionFeedback] =
+    React.useState<{
+      type: "error" | "info";
+      message: string;
+    } | null>(null);
+  const [clarificationFilter, setClarificationFilter] = React.useState<
+    "all" | ClarificationStatus
+  >("all");
+  const [busyClarificationIds, setBusyClarificationIds] = React.useState<
+    Record<string, boolean>
+  >({});
+  const busyClarificationRef = React.useRef<Record<string, boolean>>({});
+  const [busyMissingInfoIds, setBusyMissingInfoIds] = React.useState<
+    Record<string, boolean>
+  >({});
+  const busyMissingInfoRef = React.useRef<Record<string, boolean>>({});
+  const [isComposingQuestion, setIsComposingQuestion] = React.useState(false);
+  const [composerMissingInfoId, setComposerMissingInfoId] = React.useState<
+    string | null
+  >(null);
+  const [composerQuestion, setComposerQuestion] = React.useState("");
+  const [composerContext, setComposerContext] = React.useState("");
+  const [composerRecipientRole, setComposerRecipientRole] = React.useState("");
+  const [composerAssociations, setComposerAssociations] = React.useState<
+    string[]
+  >([]);
+  const [submittingQuestion, setSubmittingQuestion] = React.useState(false);
+
   // Starter analysis trigger state
   const [sourceText, setSourceText] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
@@ -273,6 +327,55 @@ export function ProjectWorkspaceShell({
       );
     } finally {
       setLoadingRequirements(false);
+    }
+  }, [projectId]);
+
+  const loadClarifications = React.useCallback(async () => {
+    setLoadingClarifications(true);
+    setClarificationsLoadFeedback(null);
+    try {
+      const response = await fetch(
+        `/api/clarifications?projectId=${encodeURIComponent(projectId)}`,
+        {
+          cache: "no-store",
+        },
+      );
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: {
+          clarifications?: ClarificationQuestion[];
+          missingInformation?: MissingInformation[];
+        };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data) {
+        setClarifications([]);
+        if (
+          response.status !== 401 &&
+          response.status !== 404 &&
+          response.status !== 503
+        ) {
+          setClarificationsLoadFeedback(
+            extractApiErrorMessage(
+              payload.error,
+              `Clarifications lookup returned HTTP ${response.status}.`,
+            ),
+          );
+        }
+        return;
+      }
+
+      setClarifications(payload.data.clarifications ?? []);
+      if (payload.data.missingInformation) {
+        setMissingInformation(payload.data.missingInformation);
+      }
+    } catch {
+      setClarificationsLoadFeedback(
+        "Unable to load clarifications from /api/clarifications.",
+      );
+    } finally {
+      setLoadingClarifications(false);
     }
   }, [projectId]);
 
@@ -334,10 +437,11 @@ export function ProjectWorkspaceShell({
 
     void loadDetail();
     void loadRequirements();
+    void loadClarifications();
     return () => {
       active = false;
     };
-  }, [applyLoadedProject, loadRequirements, projectId]);
+  }, [applyLoadedProject, loadClarifications, loadRequirements, projectId]);
 
   const isArchived = project?.status === "archived";
   const aggregateSourceChars = sources.reduce(
@@ -784,6 +888,7 @@ export function ProjectWorkspaceShell({
           cache: "no-store",
         }),
         loadRequirements(),
+        loadClarifications(),
       ]);
       if (refreshResponse.ok) {
         const refreshPayload = (await refreshResponse.json()) as {
@@ -949,6 +1054,395 @@ export function ProjectWorkspaceShell({
 
   const requirementSummary = buildRequirementReviewSummary(requirements);
   const requirementGroups = groupRequirementsByReviewStatus(requirements);
+  const clarificationSummary = buildClarificationSummary(
+    clarifications,
+    missingInformation,
+  );
+  const clarificationGroups = groupClarificationsByStatus(clarifications);
+  const eligibleEvidenceTargets =
+    resolveEligibleEvidenceTargetRequirements(requirements);
+
+  const missingInfoById = React.useMemo(() => {
+    const map = new Map<string, MissingInformation>();
+    for (const item of missingInformation) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [missingInformation]);
+
+  const requirementLabelById = React.useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const req of requirements) {
+      map[req.id] = `${req.code} (${req.approvalStatus.replaceAll("_", " ")})`;
+    }
+    return map;
+  }, [requirements]);
+
+  const linkedQuestionStatusByMissingInfoId = React.useMemo(() => {
+    const map: Record<string, ClarificationStatus> = {};
+    for (const q of clarifications) {
+      if (q.missingInfoId && !(q.missingInfoId in map)) {
+        map[q.missingInfoId] = q.status;
+      }
+    }
+    return map;
+  }, [clarifications]);
+
+  const openQuestionComposer = (missingInfo?: MissingInformation | null) => {
+    const defaults = buildClarificationComposerDefaults(missingInfo);
+    setComposerMissingInfoId(defaults.missingInfoId);
+    setComposerQuestion(defaults.question);
+    setComposerContext(defaults.context);
+    setComposerRecipientRole(defaults.recipientRole);
+    setComposerAssociations(defaults.associatedRequirementIds);
+    setClarificationActionFeedback(null);
+    setIsComposingQuestion(true);
+    setActiveTab("clarifications");
+  };
+
+  const handleCreateClarificationQuestion = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!project || isArchived || submittingQuestion) return;
+
+    const trimmedQuestion = composerQuestion.trim();
+    if (!trimmedQuestion) {
+      setClarificationActionFeedback({
+        type: "error",
+        message: "Clarification question wording is required.",
+      });
+      return;
+    }
+
+    setClarificationActionFeedback(null);
+    setSubmittingQuestion(true);
+    try {
+      const response = await fetch("/api/clarifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create_question",
+          projectId,
+          missingInfoId: composerMissingInfoId,
+          question: trimmedQuestion,
+          context: composerContext.trim(),
+          recipientRole: composerRecipientRole.trim() || null,
+          associatedRequirementIds: composerAssociations,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { question?: ClarificationQuestion };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.question) {
+        setClarificationActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Failed to create clarification question (HTTP ${response.status}).`,
+          ),
+        });
+        return;
+      }
+
+      const created = payload.data.question;
+      setClarifications((prev) => upsertClarificationQuestion(prev, created));
+      setIsComposingQuestion(false);
+      setComposerMissingInfoId(null);
+      setComposerQuestion("");
+      setComposerContext("");
+      setComposerRecipientRole("");
+      setComposerAssociations([]);
+      setClarificationActionFeedback({
+        type: "info",
+        message:
+          "Clarification question saved as draft. Edit wording or mark it sent when ready.",
+      });
+      await loadClarifications();
+    } catch {
+      setClarificationActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/clarifications.",
+      });
+    } finally {
+      setSubmittingQuestion(false);
+    }
+  };
+
+  const handleUpdateClarificationQuestion = async (
+    input: UpdateQuestionActionPayload,
+  ) => {
+    if (
+      !project ||
+      isArchived ||
+      busyClarificationRef.current[input.questionId]
+    ) {
+      return;
+    }
+
+    setClarificationActionFeedback(null);
+    busyClarificationRef.current[input.questionId] = true;
+    setBusyClarificationIds((prev) => ({ ...prev, [input.questionId]: true }));
+
+    try {
+      const response = await fetch("/api/clarifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_question",
+          ...input,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { question?: ClarificationQuestion };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.question) {
+        setClarificationActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Clarification question update returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const updated = payload.data.question;
+      setClarifications((prev) => upsertClarificationQuestion(prev, updated));
+      setClarificationActionFeedback({
+        type: "info",
+        message:
+          input.status === "sent"
+            ? "Clarification question marked as sent externally."
+            : "Clarification question updated.",
+      });
+    } catch {
+      setClarificationActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/clarifications.",
+      });
+    } finally {
+      delete busyClarificationRef.current[input.questionId];
+      setBusyClarificationIds((prev) => {
+        const next = { ...prev };
+        delete next[input.questionId];
+        return next;
+      });
+    }
+  };
+
+  const handleSubmitClarificationResponse = async (
+    questionId: string,
+    responseText: string,
+    responderName?: string | null,
+  ) => {
+    if (!project || isArchived || busyClarificationRef.current[questionId]) {
+      return;
+    }
+
+    setClarificationActionFeedback(null);
+    busyClarificationRef.current[questionId] = true;
+    setBusyClarificationIds((prev) => ({ ...prev, [questionId]: true }));
+
+    try {
+      const response = await fetch("/api/clarifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "submit_response",
+          questionId,
+          responderName: responderName?.trim() || null,
+          responseText,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok) {
+        setClarificationActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Recording response returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      setClarificationActionFeedback({
+        type: "info",
+        message:
+          "Client response recorded in pending_review. Review it to accept, request follow-up, or reject.",
+      });
+      await loadClarifications();
+    } catch {
+      setClarificationActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/clarifications.",
+      });
+    } finally {
+      delete busyClarificationRef.current[questionId];
+      setBusyClarificationIds((prev) => {
+        const next = { ...prev };
+        delete next[questionId];
+        return next;
+      });
+    }
+  };
+
+  const handleReviewClarificationResponse = async (
+    responseId: string,
+    reviewStatus: Exclude<ClarificationReviewStatus, "pending_review">,
+    options?: ReviewResponseActionOptions,
+  ) => {
+    const parentQuestion = clarifications.find((q) =>
+      q.responses.some((r) => r.id === responseId),
+    );
+    const lockKey = parentQuestion?.id ?? responseId;
+    if (!project || isArchived || busyClarificationRef.current[lockKey]) {
+      return;
+    }
+
+    setClarificationActionFeedback(null);
+    busyClarificationRef.current[lockKey] = true;
+    setBusyClarificationIds((prev) => ({ ...prev, [lockKey]: true }));
+
+    try {
+      const selectedTargets =
+        reviewStatus === "approved"
+          ? options?.evidenceTargetRequirementIds ?? []
+          : [];
+
+      const response = await fetch("/api/clarifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "review_response",
+          responseId,
+          reviewStatus,
+          reviewNotes: options?.reviewNotes ?? null,
+          evidenceTargetRequirementIds: selectedTargets,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { attachedEvidenceIds?: string[] };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok) {
+        setClarificationActionFeedback({
+          type: "error",
+          message: extractApiErrorMessage(
+            payload.error,
+            `Clarification review returned HTTP ${response.status}.`,
+          ),
+        });
+        return;
+      }
+
+      const attachedCount = payload.data?.attachedEvidenceIds?.length ?? 0;
+      const notice =
+        reviewStatus === "approved"
+          ? attachedCount > 0
+            ? `Clarification response accepted and linked as evidence to ${attachedCount} selected requirement(s). Requirement approval remains separate.`
+            : "Clarification response accepted and linked missing decision resolved."
+          : reviewStatus === "needs_followup"
+            ? "Clarification marked for follow-up. Question returned to sent status so a new client response can be recorded."
+            : "Clarification response rejected.";
+
+      setClarificationActionFeedback({
+        type: "info",
+        message: notice,
+      });
+
+      await Promise.all([loadClarifications(), loadRequirements()]);
+    } catch {
+      setClarificationActionFeedback({
+        type: "error",
+        message: "Failed to reach /api/clarifications.",
+      });
+    } finally {
+      delete busyClarificationRef.current[lockKey];
+      setBusyClarificationIds((prev) => {
+        const next = { ...prev };
+        delete next[lockKey];
+        return next;
+      });
+    }
+  };
+
+  const handleUpdateMissingInfoStatus = async (
+    missingInfoId: string,
+    status: MissingInfoStatus,
+  ) => {
+    if (!project || isArchived || busyMissingInfoRef.current[missingInfoId]) {
+      return;
+    }
+
+    setClarificationActionFeedback(null);
+    setRequirementActionFeedback(null);
+    busyMissingInfoRef.current[missingInfoId] = true;
+    setBusyMissingInfoIds((prev) => ({ ...prev, [missingInfoId]: true }));
+
+    try {
+      const response = await fetch("/api/clarifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_missing_info",
+          missingInfoId,
+          status,
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        data?: { missingInformation?: MissingInformation };
+        error?: ApiErrorEnvelope;
+      };
+
+      if (!response.ok || !payload.ok || !payload.data?.missingInformation) {
+        const message = extractApiErrorMessage(
+          payload.error,
+          `Missing decision update returned HTTP ${response.status}.`,
+        );
+        setClarificationActionFeedback({ type: "error", message });
+        setRequirementActionFeedback({ type: "error", message });
+        return;
+      }
+
+      const updated = payload.data.missingInformation;
+      setMissingInformation((prev) =>
+        upsertMissingInformationItem(prev, updated),
+      );
+      setClarificationActionFeedback({
+        type: "info",
+        message: `Missing decision "${updated.title}" marked as ${updated.status.replaceAll("_", " ")}.`,
+      });
+    } catch {
+      const message = "Failed to reach /api/clarifications.";
+      setClarificationActionFeedback({ type: "error", message });
+      setRequirementActionFeedback({ type: "error", message });
+    } finally {
+      delete busyMissingInfoRef.current[missingInfoId];
+      setBusyMissingInfoIds((prev) => {
+        const next = { ...prev };
+        delete next[missingInfoId];
+        return next;
+      });
+    }
+  };
 
   const statusBadge = project
     ? PROJECT_STATUS_BADGE[project.status]
@@ -972,7 +1466,10 @@ export function ProjectWorkspaceShell({
               <span>
                 {tab.id === "requirements" && requirements.length > 0
                   ? `${tab.label} (${requirementSummary.activeTotal})`
-                  : tab.label}
+                  : tab.id === "clarifications" &&
+                      clarificationSummary.totalQuestions > 0
+                    ? `${tab.label} (${clarificationSummary.totalQuestions})`
+                    : tab.label}
               </span>
             </Button>
           );
@@ -1797,7 +2294,20 @@ export function ProjectWorkspaceShell({
               </div>
               <div className="grid gap-4 md:grid-cols-2">
                 {missingInformation.map((item) => (
-                  <MissingInformationCard key={item.id} item={item} />
+                  <MissingInformationCard
+                    key={item.id}
+                    item={item}
+                    linkedQuestionStatus={
+                      linkedQuestionStatusByMissingInfoId[item.id] ?? null
+                    }
+                    requirementLabels={requirementLabelById}
+                    actionsDisabled={isArchived}
+                    busy={Boolean(busyMissingInfoIds[item.id])}
+                    onCreateClarification={(id) =>
+                      openQuestionComposer(missingInfoById.get(id) ?? null)
+                    }
+                    onUpdateStatus={handleUpdateMissingInfoStatus}
+                  />
                 ))}
               </div>
             </section>
@@ -1806,11 +2316,442 @@ export function ProjectWorkspaceShell({
       ) : null}
 
       {activeTab === "clarifications" ? (
-        <EmptyState
-          icon={MessageCircleQuestion}
-          title="No clarification questions yet"
-          description="Questions generated from unclear requirements or missing decisions will appear here. Incoming stakeholder responses enter pending_review until a developer reviews them."
-        />
+        <div className="space-y-6">
+          <Card>
+            <CardHeader className="space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <CardTitle className="text-base">
+                    Clarifications &amp; Missing Project Decisions
+                  </CardTitle>
+                  <CardDescription>
+                    Inspect AI-identified gaps, edit or mark clarification
+                    questions as sent externally, record client responses
+                    manually, and review answers before optionally linking
+                    evidence to active requirements.
+                  </CardDescription>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isArchived}
+                    onClick={() => openQuestionComposer(null)}
+                  >
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    <span>New Clarification Question</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={loadingClarifications}
+                    onClick={() => void loadClarifications()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>
+                      {loadingClarifications ? "Loading..." : "Refresh"}
+                    </span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="warning">
+                  Open Missing Decisions:{" "}
+                  {clarificationSummary.openMissingInfoCount}
+                </Badge>
+                <Badge variant="secondary">
+                  Draft Questions: {clarificationSummary.draftCount}
+                </Badge>
+                <Badge variant="info">
+                  Sent / Awaiting Client: {clarificationSummary.sentCount}
+                </Badge>
+                <Badge variant="warning">
+                  Needs Review:{" "}
+                  {clarificationSummary.answeredPendingReviewCount}
+                </Badge>
+                <Badge variant="success">
+                  Accepted: {clarificationSummary.acceptedCount}
+                </Badge>
+                <Badge variant="destructive">
+                  Rejected: {clarificationSummary.rejectedCount}
+                </Badge>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {(
+                  [
+                    {
+                      id: "all",
+                      label: `All Questions (${clarificationSummary.totalQuestions})`,
+                    },
+                    {
+                      id: "answered_pending_review",
+                      label: `Needs Review (${clarificationSummary.answeredPendingReviewCount})`,
+                    },
+                    {
+                      id: "draft",
+                      label: `Draft (${clarificationSummary.draftCount})`,
+                    },
+                    {
+                      id: "sent",
+                      label: `Sent (${clarificationSummary.sentCount})`,
+                    },
+                    {
+                      id: "accepted",
+                      label: `Accepted (${clarificationSummary.acceptedCount})`,
+                    },
+                    {
+                      id: "rejected",
+                      label: `Rejected (${clarificationSummary.rejectedCount})`,
+                    },
+                  ] as Array<{ id: "all" | ClarificationStatus; label: string }>
+                ).map((option) => (
+                  <Button
+                    key={option.id}
+                    type="button"
+                    size="sm"
+                    variant={
+                      clarificationFilter === option.id ? "default" : "outline"
+                    }
+                    onClick={() => setClarificationFilter(option.id)}
+                  >
+                    {option.label}
+                  </Button>
+                ))}
+              </div>
+            </CardHeader>
+
+            {clarificationsLoadFeedback || clarificationActionFeedback ? (
+              <CardContent className="pt-0 space-y-2">
+                {clarificationsLoadFeedback ? (
+                  <p
+                    role="status"
+                    className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                  >
+                    {clarificationsLoadFeedback}
+                  </p>
+                ) : null}
+                {clarificationActionFeedback ? (
+                  <p
+                    role="status"
+                    className={`rounded-md border px-3 py-2 text-xs ${
+                      clarificationActionFeedback.type === "error"
+                        ? "border-red-200 bg-red-50 text-red-800"
+                        : "border-blue-200 bg-blue-50 text-blue-800"
+                    }`}
+                  >
+                    {clarificationActionFeedback.message}
+                  </p>
+                ) : null}
+              </CardContent>
+            ) : null}
+          </Card>
+
+          {isComposingQuestion ? (
+            <Card className="border-blue-200">
+              <form
+                onSubmit={(event) => void handleCreateClarificationQuestion(event)}
+              >
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    {composerMissingInfoId
+                      ? `Draft Clarification for "${missingInfoById.get(composerMissingInfoId)?.title ?? "Missing Decision"}"`
+                      : "Create Clarification Question"}
+                  </CardTitle>
+                  <CardDescription>
+                    New questions start in draft so you can refine wording before
+                    marking them sent externally.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  <div className="space-y-1">
+                    <Label htmlFor="composer-question-text">
+                      Clarification Question
+                    </Label>
+                    <Textarea
+                      id="composer-question-text"
+                      value={composerQuestion}
+                      onChange={(event) =>
+                        setComposerQuestion(event.target.value)
+                      }
+                      placeholder="Write a clear, specific question for the client..."
+                      rows={3}
+                      maxLength={1000}
+                    />
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="composer-recipient-role">
+                        Target Stakeholder Role (optional)
+                      </Label>
+                      <Input
+                        id="composer-recipient-role"
+                        value={composerRecipientRole}
+                        onChange={(event) =>
+                          setComposerRecipientRole(event.target.value)
+                        }
+                        placeholder="e.g. Client / Product Owner"
+                        maxLength={120}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="composer-context">
+                        Context / Why Needed (optional)
+                      </Label>
+                      <Textarea
+                        id="composer-context"
+                        value={composerContext}
+                        onChange={(event) =>
+                          setComposerContext(event.target.value)
+                        }
+                        placeholder="Explain which scope or technical decision depends on this answer..."
+                        rows={2}
+                        maxLength={2000}
+                      />
+                    </div>
+                  </div>
+
+                  {eligibleEvidenceTargets.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">
+                        Related Active Requirements (context only; evidence is
+                        chosen separately upon response acceptance)
+                      </Label>
+                      <div className="max-h-32 overflow-y-auto rounded-md border border-border bg-secondary/20 p-2 space-y-1">
+                        {eligibleEvidenceTargets.map((req) => (
+                          <label
+                            key={req.id}
+                            className="flex items-center gap-2 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={composerAssociations.includes(req.id)}
+                              onChange={() =>
+                                setComposerAssociations((prev) =>
+                                  toggleEvidenceTargetSelection(prev, req.id),
+                                )
+                              }
+                            />
+                            <span className="font-mono font-medium">
+                              {req.code}
+                            </span>
+                            <span className="truncate text-muted-foreground">
+                              {req.title}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </CardContent>
+                <CardFooter className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={
+                      isArchived ||
+                      submittingQuestion ||
+                      !composerQuestion.trim()
+                    }
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>
+                      {submittingQuestion
+                        ? "Saving Draft..."
+                        : "Save Clarification Draft"}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={submittingQuestion}
+                    onClick={() => setIsComposingQuestion(false)}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Cancel</span>
+                  </Button>
+                </CardFooter>
+              </form>
+            </Card>
+          ) : null}
+
+          {missingInformation.length > 0 ? (
+            <section className="space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">
+                  Missing Project Decisions ({missingInformation.length})
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Omissions detected during analysis. Accepting a linked
+                  clarification response automatically marks its missing decision
+                  resolved.
+                </p>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                {missingInformation.map((item) => (
+                  <MissingInformationCard
+                    key={item.id}
+                    item={item}
+                    linkedQuestionStatus={
+                      linkedQuestionStatusByMissingInfoId[item.id] ?? null
+                    }
+                    requirementLabels={requirementLabelById}
+                    actionsDisabled={isArchived}
+                    busy={Boolean(busyMissingInfoIds[item.id])}
+                    onCreateClarification={(id) =>
+                      openQuestionComposer(missingInfoById.get(id) ?? null)
+                    }
+                    onUpdateStatus={handleUpdateMissingInfoStatus}
+                  />
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {loadingClarifications && clarifications.length === 0 ? (
+            <Card>
+              <CardContent className="py-8 text-center text-xs text-muted-foreground">
+                Loading clarification questions...
+              </CardContent>
+            </Card>
+          ) : clarifications.length === 0 ? (
+            <EmptyState
+              icon={MessageCircleQuestion}
+              title="No clarification questions yet"
+              description="Run requirement analysis or draft a question from any missing decision above. Recorded client answers enter pending_review until you accept or reject them."
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isArchived}
+                  onClick={() => openQuestionComposer(null)}
+                >
+                  <PlusCircle className="h-3.5 w-3.5" />
+                  <span>Draft Manual Question</span>
+                </Button>
+              }
+            />
+          ) : clarificationFilter === "all" ? (
+            <div className="space-y-6">
+              {(
+                [
+                  {
+                    key: "answered_pending_review",
+                    title: "Needs Developer Review",
+                    description:
+                      "Client responses recorded and awaiting acceptance, follow-up, or rejection.",
+                    items: clarificationGroups.answeredPendingReview,
+                  },
+                  {
+                    key: "draft",
+                    title: "Draft Questions",
+                    description:
+                      "Refine wording or linked requirements, then mark sent externally when ready.",
+                    items: clarificationGroups.draft,
+                  },
+                  {
+                    key: "sent",
+                    title: "Sent — Awaiting Client Response",
+                    description:
+                      "Shared externally with stakeholders; record their reply manually once received.",
+                    items: clarificationGroups.sent,
+                  },
+                  {
+                    key: "accepted",
+                    title: "Accepted Clarifications",
+                    description:
+                      "Developer-accepted answers with optional attached requirement evidence.",
+                    items: clarificationGroups.accepted,
+                  },
+                  {
+                    key: "rejected",
+                    title: "Rejected Clarifications",
+                    description:
+                      "Closed clarification threads whose responses were rejected.",
+                    items: clarificationGroups.rejected,
+                  },
+                ] as const
+              )
+                .filter((section) => section.items.length > 0)
+                .map((section) => (
+                  <section key={section.key} className="space-y-3">
+                    <div className="border-b border-border pb-2">
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {section.title} ({section.items.length})
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        {section.description}
+                      </p>
+                    </div>
+                    <div className="space-y-4">
+                      {section.items.map((question) => (
+                        <ClarificationCard
+                          key={question.id}
+                          clarification={question}
+                          missingDecision={
+                            question.missingInfoId
+                              ? missingInfoById.get(question.missingInfoId) ??
+                                null
+                              : null
+                          }
+                          requirements={requirements}
+                          actionsDisabled={isArchived}
+                          busy={Boolean(busyClarificationIds[question.id])}
+                          onUpdateQuestion={handleUpdateClarificationQuestion}
+                          onSubmitResponse={handleSubmitClarificationResponse}
+                          onReviewResponse={handleReviewClarificationResponse}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ))}
+            </div>
+          ) : (
+            (() => {
+              const filtered = clarifications.filter(
+                (q) => q.status === clarificationFilter,
+              );
+              if (filtered.length === 0) {
+                return (
+                  <Card>
+                    <CardContent className="py-8 text-center text-xs text-muted-foreground">
+                      No clarification questions currently match the selected
+                      status filter.
+                    </CardContent>
+                  </Card>
+                );
+              }
+              return (
+                <div className="space-y-4">
+                  {filtered.map((question) => (
+                    <ClarificationCard
+                      key={question.id}
+                      clarification={question}
+                      missingDecision={
+                        question.missingInfoId
+                          ? missingInfoById.get(question.missingInfoId) ?? null
+                          : null
+                      }
+                      requirements={requirements}
+                      actionsDisabled={isArchived}
+                      busy={Boolean(busyClarificationIds[question.id])}
+                      onUpdateQuestion={handleUpdateClarificationQuestion}
+                      onSubmitResponse={handleSubmitClarificationResponse}
+                      onReviewResponse={handleReviewClarificationResponse}
+                    />
+                  ))}
+                </div>
+              );
+            })()
+          )}
+        </div>
       ) : null}
 
       {activeTab === "brief" ? (

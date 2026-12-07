@@ -4,6 +4,7 @@ import { apiUnauthorized } from "@/lib/api/response";
 import { POST as runAnalysis } from "@/app/api/analysis/route";
 import { POST as generateBrief } from "@/app/api/brief/route";
 import {
+  GET as listClarifications,
   PATCH as reviewClarification,
   POST as createClarification,
 } from "@/app/api/clarifications/route";
@@ -86,18 +87,6 @@ describe("starter API route handlers", () => {
 
   it("returns explicit 501 NOT_IMPLEMENTED for remaining unimplemented endpoints", async () => {
     const cases: Array<() => Promise<Response>> = [
-      () =>
-        createClarification(
-          new Request("http://localhost/api/clarifications", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "create_question",
-              projectId: VALID_UUID,
-              question: "Which identity provider protocol is required?",
-            }),
-          }),
-        ),
       () =>
         generateBrief(
           new Request("http://localhost/api/brief", {
@@ -1354,6 +1343,516 @@ describe("project source write API routes (POST & PATCH RPC integration)", () =>
         error: { message: string };
       };
       expect(outageBody.error.message).not.toContain("public.requirements");
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+});
+
+describe("clarification API routes (P4.7 GET, POST & PATCH integration)", () => {
+  const USER_ID = "aaaa1111-1111-4111-8111-111111111111";
+  const OTHER_USER_ID = "bbbb2222-2222-4222-8222-222222222222";
+  const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+  const REQ_1 = "22222222-2222-4222-8222-111111111111";
+  const REQ_2 = "22222222-2222-4222-8222-222222222222";
+  const REQ_REJECTED = "22222222-2222-4222-8222-333333333333";
+  const MI_ID = "33333333-3333-4333-8333-111111111111";
+
+  it("executes full clarification lifecycle across GET, POST, PATCH with RLS, validation, and replay safety", async () => {
+    const now = "2026-12-08T12:00:00.000Z";
+    let activeUserId = USER_ID;
+    let projectStatus: "in_review" | "archived" = "in_review";
+    let simulateOutage = false;
+
+    const missingInfoRows: Array<Record<string, unknown>> = [
+      {
+        id: MI_ID,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        title: "Payment Webhook Signing Algorithm",
+        description: "Webhook HMAC header format is unspecified.",
+        impact_summary: "Required for billing event verification.",
+        severity: "high",
+        status: "open",
+        related_requirement_ids: [REQ_1, REQ_2],
+        analysis_run_id: null,
+        suggested_question: "Which HMAC signature header does billing emit?",
+        resolution_note: null,
+        resolved_at: null,
+        created_at: now,
+        updated_at: now,
+      },
+    ];
+    const requirementRows = [
+      {
+        id: REQ_1,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        approval_status: "pending",
+      },
+      {
+        id: REQ_2,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        approval_status: "approved",
+      },
+      {
+        id: REQ_REJECTED,
+        project_id: PROJECT_ID,
+        owner_id: USER_ID,
+        approval_status: "rejected",
+      },
+    ];
+    const questionRows: Array<Record<string, unknown>> = [];
+    const responseRows: Array<Record<string, unknown>> = [];
+    const evidenceRows: Array<Record<string, unknown>> = [];
+    let qSeq = 1;
+    let rSeq = 1;
+
+    const mockSupabase = {
+      from(table: string) {
+        const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+        let pendingOp: "select" | "insert" | "update" = "select";
+        let payload: Record<string, unknown> | null = null;
+
+        const run = async (mode: "list" | "single" | "maybeSingle") => {
+          if (simulateOutage) {
+            return {
+              data: null,
+              error: {
+                code: "PGRST001",
+                message: "relation public.clarification_questions down",
+              },
+            };
+          }
+
+          if (pendingOp === "insert" && payload) {
+            if (table === "clarification_questions") {
+              const inserted = {
+                id: `44444444-4444-4444-8444-${String(qSeq++).padStart(12, "0")}`,
+                ...payload,
+                analysis_run_id: null,
+                created_at: now,
+                updated_at: now,
+              };
+              questionRows.push(inserted);
+              return { data: structuredClone(inserted), error: null };
+            }
+            if (table === "clarification_responses") {
+              const inserted = {
+                id: `55555555-5555-4555-8555-${String(rSeq++).padStart(12, "0")}`,
+                ...payload,
+                submitted_at: now,
+              };
+              responseRows.push(inserted);
+              return { data: structuredClone(inserted), error: null };
+            }
+          }
+
+          let sourceRows: Array<Record<string, unknown>> = [];
+          if (table === "projects") {
+            sourceRows = [
+              { id: PROJECT_ID, owner_id: USER_ID, status: projectStatus },
+            ];
+          } else if (table === "requirements") {
+            sourceRows = requirementRows as unknown as Array<Record<string, unknown>>;
+          } else if (table === "missing_information") {
+            sourceRows = missingInfoRows as unknown as Array<Record<string, unknown>>;
+          } else if (table === "missing_information_requirements") {
+            sourceRows = [];
+          } else if (table === "clarification_questions") {
+            sourceRows = questionRows;
+          } else if (table === "clarification_responses") {
+            sourceRows = responseRows;
+          }
+
+          const matched = sourceRows.filter(
+            (row) =>
+              row.owner_id === activeUserId && filters.every((fn) => fn(row)),
+          );
+
+          if (pendingOp === "update" && payload) {
+            for (const item of matched) {
+              Object.assign(item, payload, { updated_at: now });
+            }
+          }
+
+          const cloned = structuredClone(matched);
+          if (mode === "list") return { data: cloned, error: null };
+          if (mode === "maybeSingle") return { data: cloned[0] ?? null, error: null };
+          return cloned[0]
+            ? { data: cloned[0], error: null }
+            : { data: null, error: { code: "PGRST116", message: "No rows" } };
+        };
+
+        const builder = {
+          select() {
+            return builder;
+          },
+          insert(values: Record<string, unknown>) {
+            pendingOp = "insert";
+            payload = values;
+            return builder;
+          },
+          update(values: Record<string, unknown>) {
+            pendingOp = "update";
+            payload = values;
+            return builder;
+          },
+          eq(column: string, value: unknown) {
+            filters.push((row) => row[column] === value);
+            return builder;
+          },
+          in(column: string, values: unknown[]) {
+            const set = new Set(values);
+            filters.push((row) => set.has(row[column]));
+            return builder;
+          },
+          order() {
+            return builder;
+          },
+          maybeSingle: () => run("maybeSingle"),
+          single: () => run("single"),
+          then(
+            onFulfilled?: (v: unknown) => unknown,
+            onRejected?: (e: unknown) => unknown,
+          ) {
+            return run("list").then(onFulfilled, onRejected);
+          },
+        };
+        return builder;
+      },
+
+      async rpc(fn: string, params: Record<string, unknown>) {
+        expect(fn).toBe("review_clarification_response_atomic");
+        const responseId = params.p_response_id as string;
+        const reviewStatus = params.p_review_status as string;
+        const reviewNotes = (params.p_review_notes as string | null) ?? null;
+        const targets =
+          (params.p_evidence_target_requirement_ids as string[]) ?? [];
+
+        const resp = responseRows.find(
+          (r) => r.id === responseId && r.owner_id === activeUserId,
+        );
+        if (!resp) {
+          return {
+            data: null,
+            error: {
+              code: "P0002",
+              message: "[NOT_FOUND] Clarification response was not found.",
+            },
+          };
+        }
+
+        if (
+          resp.review_status === "approved" ||
+          resp.review_status === "rejected"
+        ) {
+          if (resp.review_status !== reviewStatus) {
+            return {
+              data: null,
+              error: {
+                code: "P0001",
+                message: `[CONFLICT] Terminal clarification response cannot transition from ${String(resp.review_status)} to ${reviewStatus}.`,
+              },
+            };
+          }
+          return {
+            data: {
+              replayed: true,
+              responseId: resp.id,
+              attachedEvidenceIds: evidenceRows
+                .filter((e) => e.clarification_response_id === resp.id)
+                .map((e) => e.id),
+            },
+            error: null,
+          };
+        }
+
+        for (const tid of targets) {
+          const req = requirementRows.find((r) => r.id === tid);
+          if (!req || req.approval_status === "rejected") {
+            return {
+              data: null,
+              error: {
+                code: "P0001",
+                message: `[CONFLICT] Cannot attach clarification evidence to rejected requirement ${tid}.`,
+              },
+            };
+          }
+        }
+
+        resp.review_status = reviewStatus;
+        resp.reviewed_by = activeUserId;
+        resp.reviewed_at = now;
+        resp.review_notes = reviewNotes;
+        resp.evidence_target_requirement_ids = targets;
+
+        const q = questionRows.find((item) => item.id === resp.question_id);
+        if (q) {
+          q.status =
+            reviewStatus === "approved"
+              ? "accepted"
+              : reviewStatus === "rejected"
+                ? "rejected"
+                : "sent";
+          if (reviewStatus === "approved" && q.missing_info_id) {
+            const mi = missingInfoRows.find((m) => m.id === q.missing_info_id);
+            if (mi) {
+              mi.status = "resolved";
+              mi.resolved_at = now;
+            }
+          }
+        }
+
+        const attached: string[] = [];
+        if (reviewStatus === "approved") {
+          for (const tid of targets) {
+            const evId = `66666666-6666-4666-8666-${String(evidenceRows.length + 1).padStart(12, "0")}`;
+            evidenceRows.push({
+              id: evId,
+              requirement_id: tid,
+              clarification_response_id: resp.id,
+            });
+            attached.push(evId);
+          }
+        }
+
+        return {
+          data: {
+            replayed: false,
+            responseId: resp.id,
+            attachedEvidenceIds: attached,
+          },
+          error: null,
+        };
+      },
+    } as unknown as AppSupabaseClient;
+
+    mockRequireAuthenticatedUser.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        user: { id: activeUserId },
+        supabase: mockSupabase,
+      }),
+    );
+
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 1. Create clarification question linked to missing decision
+      const createRes = await createClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "create_question",
+            projectId: PROJECT_ID,
+            missingInfoId: MI_ID,
+            associatedRequirementIds: [REQ_1, REQ_2],
+            question: "Which HMAC signature header does billing emit?",
+            recipientRole: "Billing Platform Lead",
+          }),
+        }),
+      );
+      expect(createRes.status).toBe(201);
+      const createBody = (await createRes.json()) as {
+        data: { question: { id: string; status: string } };
+      };
+      const questionId = createBody.data.question.id;
+      expect(createBody.data.question.status).toBe("draft");
+
+      // 2. Edit wording and mark sent externally
+      const sendRes = await reviewClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "update_question",
+            questionId,
+            question: "Confirm X-Billing-Signature HMAC-SHA256 header format?",
+            status: "sent",
+          }),
+        }),
+      );
+      expect(sendRes.status).toBe(200);
+      const sendBody = (await sendRes.json()) as {
+        data: { question: { status: string; question: string } };
+      };
+      expect(sendBody.data.question.status).toBe("sent");
+
+      // 3. Reject forged reviewStatus on POST response submission
+      const forgedPostRes = await createClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "submit_response",
+            questionId,
+            responseText: "Use SHA-256.",
+            reviewStatus: "approved",
+          }),
+        }),
+      );
+      expect(forgedPostRes.status).toBe(400);
+
+      // 4. Record valid client response -> enters pending_review
+      const submitRes = await createClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "submit_response",
+            questionId,
+            responderName: "Billing PM",
+            responseText: "Webhooks sign raw payload with HMAC-SHA256 in X-Billing-Signature.",
+          }),
+        }),
+      );
+      expect(submitRes.status).toBe(201);
+      const submitBody = (await submitRes.json()) as {
+        data: { response: { id: string; reviewStatus: string } };
+      };
+      const responseId = submitBody.data.response.id;
+      expect(submitBody.data.response.reviewStatus).toBe("pending_review");
+
+      // 5. Reject dismissing missing decision while unreviewed response awaits review
+      const dismissBlocked = await reviewClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "update_missing_info",
+            missingInfoId: MI_ID,
+            status: "dismissed",
+          }),
+        }),
+      );
+      expect(dismissBlocked.status).toBe(409);
+
+      // 6. Reject attaching evidence to rejected requirement
+      const rejectedTargetRes = await reviewClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "review_response",
+            responseId,
+            reviewStatus: "approved",
+            evidenceTargetRequirementIds: [REQ_REJECTED],
+          }),
+        }),
+      );
+      expect(rejectedTargetRes.status).toBe(409);
+
+      // 7. Accept response attaching evidence strictly to REQ_1 (and verify idempotent replay)
+      const acceptRes = await reviewClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "review_response",
+            responseId,
+            reviewStatus: "approved",
+            reviewNotes: "Verified against billing docs.",
+            evidenceTargetRequirementIds: [REQ_1],
+          }),
+        }),
+      );
+      expect(acceptRes.status).toBe(200);
+      const acceptBody = (await acceptRes.json()) as {
+        data: { response: { reviewStatus: string }; attachedEvidenceIds: string[] };
+        meta: { replayed?: boolean };
+      };
+      expect(acceptBody.data.response.reviewStatus).toBe("approved");
+      expect(acceptBody.data.attachedEvidenceIds).toHaveLength(1);
+      expect(acceptBody.meta.replayed).toBe(false);
+
+      const replayRes = await reviewClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "review_response",
+            responseId,
+            reviewStatus: "approved",
+            reviewNotes: "Verified against billing docs.",
+            evidenceTargetRequirementIds: [REQ_1],
+          }),
+        }),
+      );
+      expect(replayRes.status).toBe(200);
+      const replayBody = (await replayRes.json()) as {
+        meta: { replayed?: boolean };
+      };
+      expect(replayBody.meta.replayed).toBe(true);
+
+      // 8. Contradictory terminal review transition -> 409 CONFLICT
+      const flipRes = await reviewClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "review_response",
+            responseId,
+            reviewStatus: "rejected",
+          }),
+        }),
+      );
+      expect(flipRes.status).toBe(409);
+
+      // 9. GET hydrates questions + responses + resolved missing decision
+      const getRes = await listClarifications(
+        new Request(`http://localhost/api/clarifications?projectId=${PROJECT_ID}`),
+      );
+      expect(getRes.status).toBe(200);
+      const getBody = (await getRes.json()) as {
+        data: {
+          clarifications: Array<{
+            status: string;
+            responses: Array<{ reviewStatus: string }>;
+          }>;
+          missingInformation: Array<{ status: string }>;
+        };
+      };
+      expect(getBody.data.clarifications[0]?.status).toBe("accepted");
+      expect(getBody.data.clarifications[0]?.responses[0]?.reviewStatus).toBe(
+        "approved",
+      );
+      expect(getBody.data.missingInformation[0]?.status).toBe("resolved");
+
+      // 10. Cross-user -> 404; archived project -> 409; outage -> sanitized 503
+      activeUserId = OTHER_USER_ID;
+      const crossUserGet = await listClarifications(
+        new Request(`http://localhost/api/clarifications?projectId=${PROJECT_ID}`),
+      );
+      expect(crossUserGet.status).toBe(404);
+
+      activeUserId = USER_ID;
+      projectStatus = "archived";
+      const archivedPost = await createClarification(
+        new Request("http://localhost/api/clarifications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "create_question",
+            projectId: PROJECT_ID,
+            question: "Should fail on archived project?",
+          }),
+        }),
+      );
+      expect(archivedPost.status).toBe(409);
+
+      simulateOutage = true;
+      const outageGet = await listClarifications(
+        new Request(`http://localhost/api/clarifications?projectId=${PROJECT_ID}`),
+      );
+      expect(outageGet.status).toBe(503);
+      const outageBody = (await outageGet.json()) as {
+        error: { message: string };
+      };
+      expect(outageBody.error.message).not.toContain(
+        "public.clarification_questions",
+      );
     } finally {
       consoleSpy.mockRestore();
     }

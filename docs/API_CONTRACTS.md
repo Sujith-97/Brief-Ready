@@ -58,7 +58,7 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | `/api/projects/[projectId]/sources` | `GET`, `POST`, `PATCH` | `uuidSchema`, `createProjectSourceInputSchema`, `updateProjectSourceInputSchema` | Implemented (`P4.2.7`: `GET` RLS `SELECT`; `POST` via `create_project_source` RPC returning `201` or `200` `meta.replayed: true`; `PATCH` via project-scoped `update_project_source` RPC) |
 | `/api/analysis` | `POST` | `runAnalysisPayloadSchema`, `idempotencyKeySchema` | Implemented (`P4.3` + Combined `P4.4 + P4.5`: SSR `claim_analysis_run`, snapshot `source_text`, serialized `renew_analysis_run_lease` heartbeat, `analyzeRequirements()`, atomic `complete_analysis_run_persistence`, `D01` completed replay hydration) |
 | `/api/requirements` | `GET`, `PATCH` | `uuidSchema`, `requirementPatchActionSchema` (`review` \| `edit_details`) | Implemented (`P4.6`: SSR project-scoped `GET` with hydrated evidence/clarifications & missing info; discriminated `PATCH` via `review_requirement_approval` & `update_requirement_details`, `approved -> pending` material-edit reset, archived/superseded `409` guards) |
-| `/api/clarifications` | `GET`, `POST`, `PATCH` | `createClarificationQuestionInputSchema`, `submitClarificationResponseInputSchema`, `reviewClarificationResponseInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
+| `/api/clarifications` | `GET`, `POST`, `PATCH` | `uuidSchema`, `clarificationPostActionSchema`, `clarificationPatchActionSchema` | Implemented (`P4.7`: SSR project-scoped `GET` with hydrated questions/responses & missing info; strict `POST` draft question creation & `pending_review` response recording; discriminated `PATCH` for question editing/`draft -> sent`, missing-info status management, & atomic `review_clarification_response_atomic` review) |
 | `/api/brief` | `GET`, `POST`, `PATCH` | `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/tasks` | `GET`, `POST`, `PATCH` | `createChecklistTaskInputSchema`, `updateChecklistTaskInputSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
 | `/api/readiness` | `GET`, `POST` | `uuidSchema`, `readinessRequestSchema` | Validates + authenticates -> `501 NOT_IMPLEMENTED` |
@@ -178,3 +178,38 @@ Supports two `.strict()` actions (omitted `action` defaults to `"review"` for ba
 2. **Requirement Detail Edit (`action: "edit_details"`):**
    - Body: `{ requirementId, action: "edit_details", title?, description?, category?, classification? }` (at least one field required; trimmed `title` `1..200`, `description` `1..4000`).
    - Calls `update_requirement_details`, preserves all `requirement_evidence` and provenance links untouched, triggers automatic `'approved' -> 'pending'` reset via `enforce_requirement_lifecycle_invariants` when material fields change, enforces `409 CONFLICT` on `'superseded'` rows or `'archived'` projects, and returns hydrated `{ requirement }` (`200 OK`).
+
+---
+
+## Clarification Workflow Contracts (`/api/clarifications`)
+
+Implemented in `P4.7` under the MVP-First Development Policy ([`src/services/clarification.service.ts`](../src/services/clarification.service.ts), [`src/app/api/clarifications/route.ts`](../src/app/api/clarifications/route.ts), [`src/lib/validation/clarification.ts`](../src/lib/validation/clarification.ts)) using authenticated SSR Supabase clients (`SELECT`/`INSERT`/`UPDATE` on `clarification_questions` & `missing_information`, `SELECT`/`INSERT` on `clarification_responses`) and `review_clarification_response_atomic`.
+
+### `GET /api/clarifications?projectId=<uuid>`
+
+- Verifies project ownership (`404 NOT_FOUND` if missing or unowned) and returns `{ clarifications, missingInformation }` (`200 OK`) where each `ClarificationQuestion` includes hydrated `responses[]` ordered by `submitted_at ASC`, and `MissingInformation` includes `clarificationQuestionId` and `affectedRequirementIds` / `relatedRequirementIds`.
+
+### `POST /api/clarifications`
+
+Uses `.strict()` discriminated union `clarificationPostActionSchema` (rejects forged `reviewStatus`, `evidenceTargetRequirementIds`, or review metadata with `400 VALIDATION_ERROR`):
+
+1. **`action: "create_question"`:**
+   - Body: `{ action: "create_question", projectId, missingInfoId?, requirementId?, associatedRequirementIds?, question, context?, recipientRole? }`
+   - Verifies non-archived project ownership (`409` if archived), optional `missingInfoId` belongs to project and is neither `'resolved'` nor `'dismissed'` (`409` otherwise), and all referenced requirement IDs belong to the owned project (`404` otherwise). Inserts into `clarification_questions` in `'draft'` state (`201 Created`).
+2. **`action: "submit_response"`:**
+   - Body: `{ action: "submit_response", questionId, responderName?, responseText }`
+   - Verifies parent question ownership, non-archived project (`409`), and non-finalized question status (`409` if `'accepted'` or `'rejected'`). Inserts into `clarification_responses` strictly with `review_status = 'pending_review'`, empty `evidence_target_requirement_ids`, and null review metadata (`201 Created`), and transitions parent `clarification_questions.status` to `'answered_pending_review'`.
+
+### `PATCH /api/clarifications`
+
+Uses `.strict()` discriminated union `clarificationPatchActionSchema` (omitted `action` defaults to `"review_response"` for backwards compatibility):
+
+1. **`action: "update_question"`:**
+   - Body: `{ action: "update_question", questionId, question?, context?, recipientRole?, associatedRequirementIds?, status?: "draft" | "sent" }`
+   - Allows editing wording/metadata and marking `'draft'` questions `'sent'` externally; blocks edits on `'accepted'`, `'rejected'`, or `'answered_pending_review'` questions / questions with `pending_review` responses (`409 CONFLICT`), and returns hydrated `{ question }` (`200 OK`).
+2. **`action: "update_missing_info"`:**
+   - Body: `{ action: "update_missing_info", missingInfoId, status?, resolutionNote? }`
+   - Updates `missing_information.status` (`'open' | 'clarification_requested' | 'resolved' | 'dismissed'`) and optional `resolutionNote`; blocks manual `'resolved'` or `'dismissed'` transitions when linked questions have unreviewed `'pending_review'` responses (`409 CONFLICT`), and returns `{ missingInformation }` (`200 OK`).
+3. **`action: "review_response"` (or omitted):**
+   - Body: `{ responseId, reviewStatus: "approved" | "rejected" | "needs_followup", reviewNotes?: string | null, evidenceTargetRequirementIds?: uuid[] }`
+   - Enforces non-archived project (`409`), calls `review_clarification_response_atomic`, resolves linked `missing_information` (`resolved` + `resolved_at`) when `'approved'`, attaches `clarification` evidence ONLY to explicitly selected active non-`rejected`/non-`superseded` target requirements without altering `Requirement.approvalStatus`, resets question status to `'sent'` on `'needs_followup'`, supports exact terminal idempotent replay (`meta.replayed: true`), and rejects conflicting terminal transitions or `'rejected'`/`'superseded'` targets (`409 CONFLICT`). Returns `{ response, attachedEvidenceIds }` (`200 OK`).

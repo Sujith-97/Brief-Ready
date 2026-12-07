@@ -29,11 +29,11 @@ BriefReady has completed its AI requirement-intelligence pipeline, shared TypeSc
 |---|---|---|
 | **Auth & SSR Session** | `src/middleware.ts`, `src/lib/supabase/middleware.ts`, `src/lib/supabase/server.ts` (`createSupabaseServerClient`), and `src/lib/auth/session.ts` (`requireAuthenticatedUser`, `assertResourceOwnership`) exist | Wire per-request authenticated SSR client cleanly into service layer; ensure `createSupabaseAdminClient` remains unused for `public.*` operations |
 | **API Error & Request Handling** | `src/lib/api/handler.ts`, `src/lib/api/errors.ts`, `src/lib/api/response.ts` handle Zod, Gemini, domain, and `NotImplementedServiceError` (`501`) | Add PostgREST / PostgreSQL SQLSTATE & RPC tag (`[NOT_FOUND]`, `[CONFLICT]`, `[VALIDATION_ERROR]`, `[UNPROCESSABLE_ENTITY]`, `[UNAUTHORIZED]`) -> HTTP mapper |
-| **Service Layer (`src/services/*`)** | **`P4.1`–`P4.6` Implemented:** `SupabaseProjectService`, `SupabaseAnalysisRunService`, `SupabaseAnalysisOrchestrationService`, `SupabaseRequirementService` (`GET` hydration, `review_requirement_approval`, `update_requirement_details`), `analysis-persistence.ts`, `GeminiExtractionService`, `GeminiClassificationService`, `GeminiMissingInfoService`; remaining domain CRUD/review services (`clarification`, `brief`, `checklist`, `readiness`) scheduled for `P4.7`–`P4.10` | Replace remaining domain stubs (`P4.7`–`P4.10`) with RLS-scoped queries and transactional RPCs |
-| **API Routes (`src/app/api/*`)** | **`/api/projects*` (`P4.2`), `/api/analysis` (`P4.3`–`P4.5`), & `/api/requirements` (`P4.6`) Implemented:** Authenticated SSR Supabase + requirement review/edit + AI orchestration live; `clarifications`, `brief`, `tasks`, `readiness` scheduled for `P4.7`–`P4.10` | Wire remaining routes (`P4.7`–`P4.10`) and replace remaining `501` integration assertions |
+| **Service Layer (`src/services/*`)** | **`P4.1`–`P4.7` Implemented:** `SupabaseProjectService`, `SupabaseAnalysisRunService`, `SupabaseAnalysisOrchestrationService`, `SupabaseRequirementService` (`GET` hydration, `review_requirement_approval`, `update_requirement_details`), `SupabaseClarificationService` (`listByProject`, `createQuestion`, `updateQuestion`, `updateMissingInformation`, `submitResponse`, `reviewResponse` via `review_clarification_response_atomic`), `analysis-persistence.ts`, `GeminiExtractionService`, `GeminiClassificationService`, `GeminiMissingInfoService`; remaining domain CRUD/review services (`brief`, `checklist`, `readiness`) scheduled for `P4.8`–`P4.10` | Replace remaining domain stubs (`P4.8`–`P4.10`) with RLS-scoped queries and transactional RPCs |
+| **API Routes (`src/app/api/*`)** | **`/api/projects*` (`P4.2`), `/api/analysis` (`P4.3`–`P4.5`), `/api/requirements` (`P4.6`), & `/api/clarifications` (`P4.7`) Implemented:** Authenticated SSR Supabase + requirement review/edit + clarification workflow + AI orchestration live; `brief`, `tasks`, `readiness` scheduled for `P4.8`–`P4.10` | Wire remaining routes (`P4.8`–`P4.10`) and replace remaining `501` integration assertions |
 | **AI Pipeline** | **Integrated (`P4.4 + P4.5` Combined):** `SupabaseAnalysisOrchestrationService` reads claimed `analysis_run_sources.source_text`, runs `analyzeRequirements()` under serialized `renew_analysis_run_lease` heartbeats + `270s` hard timeout, and completes atomically via `complete_analysis_run_persistence` (with `D01` completed replay hydration) | Preserved cleanly; future multi-source Stage A bounding configurable if host limits narrow |
 | **Database (`ubgompdlvsubvhatafao`)** | Migrations `000001`–`000009` applied (`13` tables, transactional + source-write RPCs, privilege hardening); zero pending migrations | Keep database contracts intact (do not add `000010`); retain the `29` isolated Phase 3.3.3 rows and isolate new tests by unique identifiers |
-| **Workspace UI** | `ProjectWorkspaceShell.handleRunAnalysis()` fixed (`P4.5`) to handle `HTTP 200` `{ ok: true, data }` (`completed` / `already_running`), surface counts cleanly, and refresh `/api/projects/[projectId]` | Connect remaining domain tabs/actions alongside `P4.6`–`P4.10` routes |
+| **Workspace UI** | `ProjectWorkspaceShell` integrates sources (`P4.2.7`), AI analysis (`P4.5`), requirement review/editing (`P4.6`), and `Clarifications` tab missing-decision/question/response review (`P4.7`) | Connect remaining domain tabs (`brief`, `checklist`, `readiness`) alongside `P4.8`–`P4.10` routes |
 
 ### Complete Accounted-For API Routes & Services Inventory
 
@@ -528,19 +528,25 @@ flowchart LR
 
 ---
 
-### Milestone P4.7: Missing-Info & Clarification Workflow
+### Milestone P4.7 (Implemented MVP): Missing-Info & Clarification Workflow
 
 - **Estimated Complexity:** High
+- **MVP Implementation Status:** Completed under the MVP-First Development Policy across `src/lib/validation/clarification.ts`, `src/services/clarification.service.ts`, `src/services/types.ts`, `src/app/api/clarifications/route.ts`, `src/components/clarifications/*`, `src/components/requirements/MissingInformationCard.tsx`, and the `Clarifications` tab inside `src/components/projects/project-workspace-shell.tsx` (`ClarificationCard`, question drafting/editing, manual external send marking, manual client response recording in `pending_review`, atomic review decisions via `review_clarification_response_atomic`, and optional explicit-target requirement evidence linking without auto-approving requirements or contacting external clients directly). Remaining tests (e.g., live trigger smoke checks against remote Supabase) are deferred to `P4.11` end-to-end verification unless separately executed.
 
 1. **Objective:**
    Implement `src/services/clarification.service.ts` and `src/app/api/clarifications/route.ts` supporting full hydration of missing information + questions + responses, question lifecycle transitions (`draft -> sent`), missing-info dismissal/resolution, client response creation (`pending_review`), and atomic developer review promoting approved responses into grounded requirement evidence.
 
-2. **Files likely to change:**
-   - `src/services/clarification.service.ts`
-   - `src/services/types.ts`
-   - `src/app/api/clarifications/route.ts`
+2. **Files changed:**
    - `src/lib/validation/clarification.ts`
-   - `src/app/(workspace)/clarifications/page.tsx`
+   - `src/services/types.ts`
+   - `src/services/clarification.service.ts`
+   - `src/app/api/clarifications/route.ts`
+   - `src/components/clarifications/clarification-helpers.ts`
+   - `src/components/clarifications/ClarificationCard.tsx`
+   - `src/components/requirements/MissingInformationCard.tsx`
+   - `src/components/projects/project-workspace-shell.tsx`
+   - `tests/unit/clarification-workflow.test.ts`
+   - `tests/integration/api-routes.test.ts`
 
 3. **Dependencies:**
    - `P4.5`, `P4.6`

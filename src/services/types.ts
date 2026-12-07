@@ -41,6 +41,8 @@ import type {
   SubmitClarificationResponseInput,
   UpdateBriefSectionInput,
   UpdateChecklistTaskInput,
+  UpdateClarificationQuestionInput,
+  UpdateMissingInformationInput,
   UpdateProjectInput,
   UpdateProjectSourceInput,
   UpdateRequirementDetailsInput,
@@ -118,6 +120,12 @@ export interface RequirementService {
   ): Promise<Requirement>;
 }
 
+export interface ReviewClarificationResponseResult {
+  response: ClarificationResponse;
+  replayed: boolean;
+  attachedEvidenceIds: string[];
+}
+
 export interface ClarificationService {
   listByProject(
     ctx: ServiceContext,
@@ -127,6 +135,14 @@ export interface ClarificationService {
     ctx: ServiceContext,
     input: CreateClarificationQuestionInput,
   ): Promise<ClarificationQuestion>;
+  updateQuestion(
+    ctx: ServiceContext,
+    input: UpdateClarificationQuestionInput,
+  ): Promise<ClarificationQuestion>;
+  updateMissingInformation(
+    ctx: ServiceContext,
+    input: UpdateMissingInformationInput,
+  ): Promise<MissingInformation>;
   submitResponse(
     ctx: ServiceContext,
     input: SubmitClarificationResponseInput,
@@ -134,7 +150,7 @@ export interface ClarificationService {
   reviewResponse(
     ctx: ServiceContext,
     input: ReviewClarificationResponseInput,
-  ): Promise<ClarificationResponse>;
+  ): Promise<ReviewClarificationResponseResult>;
 }
 
 export interface BriefService {
