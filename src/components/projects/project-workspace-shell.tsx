@@ -44,6 +44,17 @@ const TABS: {
   { id: "readiness", label: "Readiness", icon: ShieldCheck },
 ];
 
+function createAnalysisIdempotencyKey(): string {
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.randomUUID === "function"
+  ) {
+    return globalThis.crypto.randomUUID();
+  }
+
+  return `analysis-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export interface ProjectWorkspaceShellProps {
   projectId: string;
 }
@@ -58,6 +69,10 @@ export function ProjectWorkspaceShell({
     type: "error" | "info";
     message: string;
   } | null>(null);
+  const pendingSubmissionRef = React.useRef<{
+    signature: string;
+    idempotencyKey: string;
+  } | null>(null);
 
   const handleRunAnalysis = async () => {
     setAnalysisFeedback(null);
@@ -67,6 +82,7 @@ export function ProjectWorkspaceShell({
       sourceText,
       sourceLabel: "Workspace Input",
       sourceType: "document",
+      reanalysisMode: "append",
     });
 
     if (!parsed.success) {
@@ -79,13 +95,34 @@ export function ProjectWorkspaceShell({
       return;
     }
 
+    const submissionSignature = JSON.stringify(parsed.data);
+    if (
+      !pendingSubmissionRef.current ||
+      pendingSubmissionRef.current.signature !== submissionSignature
+    ) {
+      pendingSubmissionRef.current = {
+        signature: submissionSignature,
+        idempotencyKey: createAnalysisIdempotencyKey(),
+      };
+    }
+
+    const idempotencyKey = pendingSubmissionRef.current.idempotencyKey;
+
     setSubmitting(true);
     try {
       const response = await fetch("/api/analysis", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify(parsed.data),
       });
+
+      if (response.ok) {
+        pendingSubmissionRef.current = null;
+      }
+
       const payload = (await response.json()) as {
         error?: {
           message?: string;

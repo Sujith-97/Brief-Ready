@@ -1,0 +1,718 @@
+{
+  "brief-a-ecommerce": {
+    "briefId": "brief-a-ecommerce",
+    "modelName": "gemini-3.5-flash-lite",
+    "promptVersion": "extract-requirements-v1",
+    "executedAt": "2026-12-05T17:49:04.012Z",
+    "extractedOutput": {
+      "analysisSummary": "The client Maya has provided initial discovery requirements for the Northstar Goods Online Store, covering customer accounts, storefront browsing, cart management, checkout with pending payment gateway selection, order history, admin product management, and high-level shipping desires.",
+      "confirmedRequirements": [
+        {
+          "tempKey": "req-1",
+          "title": "Customer Account Registration and Login",
+          "description": "Customers must be able to register an account using an email address and password and log in to manage their profile.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 7,
+            "timeCostImpact": 4,
+            "dependencyImpact": 8,
+            "urgency": 8
+          },
+          "factorRationales": {
+            "scopeImpact": "Enables core customer identity and authenticated access to order history and checkout features.",
+            "timeCostImpact": "Standard authentication features with email/password require moderate implementation effort.",
+            "dependencyImpact": "Acts as a prerequisite for logged-in features like order history and profile management.",
+            "urgency": "Essential foundation for any multi-user e-commerce platform."
+          },
+          "evidence": [
+            {
+              "sourceType": "email",
+              "sourceLabel": "Client E-commerce Discovery Email",
+              "excerpt": "Customers must be able to register an account using an email address and password and log in to manage their profile.",
+              "locationHint": null,
+              "confidenceNote": "Directly stated in the source text."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-2",
+          "title": "Storefront Product Browsing and Search",
+          "description": "Shoppers need to browse products by category and search the catalog by product name or keyword.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 8,
+            "timeCostImpact": 5,
+            "dependencyImpact": 6,
+            "urgency": 8
+          },
+          "factorRationales": {
+            "scopeImpact": "Forms the primary mechanism for shoppers to discover merchandise.",
+            "timeCostImpact": "Involves UI development for categories and search index querying.",
+            "dependencyImpact": "Required for cart addition and purchase flows.",
+            "urgency": "Critical pillar for an online store."
+          },
+          "evidence": [
+            {
+              "sourceType": "email",
+              "sourceLabel": "Client E-commerce Discovery Email",
+              "excerpt": "On the storefront, shoppers need to browse products by category and search the catalog by product name or keyword.",
+              "locationHint": null,
+              "confidenceNote": "Directly stated in the source text."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-3",
+          "title": "Shopping Cart Management",
+          "description": "Shoppers should be able to add items to a shopping cart, update item quantities, and remove items before checking out.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 7,
+            "timeCostImpact": 4,
+            "dependencyImpact": 7,
+            "urgency": 8
+          },
+          "factorRationales": {
+            "scopeImpact": "Core e-commerce functionality bridging product browsing and checkout.",
+            "timeCostImpact": "Standard state management and UI components for cart manipulation.",
+            "dependencyImpact": "Direct prerequisite for the checkout process.",
+            "urgency": "Required for any transactional store."
+          },
+          "evidence": [
+            {
+              "sourceType": "email",
+              "sourceLabel": "Client E-commerce Discovery Email",
+              "excerpt": "Shoppers should be able to add items to a shopping cart, update item quantities, and remove items before checking out.",
+              "locationHint": null,
+              "confidenceNote": "Directly stated in the source text."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-4",
+          "title": "Order History and Status Tracking",
+          "description": "Logged-in customers need an order history page showing their past orders and current order statuses.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 5,
+            "timeCostImpact": 3,
+            "dependencyImpact": 4,
+            "urgency": 5
+          },
+          "factorRationales": {
+            "scopeImpact": "Provides post-purchase visibility for registered users.",
+            "timeCostImpact": "Relatively straightforward data retrieval and display UI.",
+            "dependencyImpact": "Depends on order creation and user authentication.",
+            "urgency": "Important for customer service and satisfaction, but secondary to core checkout."
+          },
+          "evidence": [
+            {
+              "sourceType": "email",
+              "sourceLabel": "Client E-commerce Discovery Email",
+              "excerpt": "Logged-in customers need an order history page showing their past orders and current order statuses.",
+              "locationHint": null,
+              "confidenceNote": "Directly stated in the source text."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-5",
+          "title": "Admin Product Management Screen",
+          "description": "Store administrators need an admin product management screen to create new products, edit existing listings, and archive discontinued items.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 7,
+            "timeCostImpact": 5,
+            "dependencyImpact": 6,
+            "urgency": 7
+          },
+          "factorRationales": {
+            "scopeImpact": "Essential back-office capability for catalog maintenance.",
+            "timeCostImpact": "Requires CRUD interfaces and admin access control.",
+            "dependencyImpact": "Feeds the storefront catalog data.",
+            "urgency": "Needed before store administrators can populate and manage the store."
+          },
+          "evidence": [
+            {
+              "sourceType": "email",
+              "sourceLabel": "Client E-commerce Discovery Email",
+              "excerpt": "Store administrators also need an admin product management screen to create new products, edit existing listings, and archive discontinued items.",
+              "locationHint": null,
+              "confidenceNote": "Directly stated in the source text."
+            }
+          ],
+          "ambiguityNotes": null
+        }
+      ],
+      "unclearRequirements": [
+        {
+          "tempKey": "req-6",
+          "title": "Online Payment Processing",
+          "description": "Customers must complete online payment during checkout before an order is confirmed, although the payment provider has not been chosen yet.",
+          "category": "functional",
+          "classification": "unclear",
+          "importanceFactors": {
+            "scopeImpact": 9,
+            "timeCostImpact": 6,
+            "dependencyImpact": 9,
+            "urgency": 9
+          },
+          "factorRationales": {
+            "scopeImpact": "Central to monetizing transactions and order confirmation workflows.",
+            "timeCostImpact": "Payment gateway integration complexity varies depending on the chosen provider.",
+            "dependencyImpact": "Blocks final checkout completion and order confirmation.",
+            "urgency": "Critical path decision for launch."
+          },
+          "evidence": [
+            {
+              "sourceType": "email",
+              "sourceLabel": "Client E-commerce Discovery Email",
+              "excerpt": "Customers must complete online payment during checkout before an order is confirmed, although we have not chosen an online payment provider yet.",
+              "locationHint": null,
+              "confidenceNote": "Requirement stated but provider selection is explicitly pending."
+            }
+          ],
+          "ambiguityNotes": "The specific payment gateway and supported payment methods are not yet defined."
+        },
+        {
+          "tempKey": "req-7",
+          "title": "Shipping and Delivery Calculation",
+          "description": "The system must provide fast shipping and reasonable delivery options depending on the order, though rules and regions are not yet worked out.",
+          "category": "functional",
+          "classification": "unclear",
+          "importanceFactors": {
+            "scopeImpact": 7,
+            "timeCostImpact": 6,
+            "dependencyImpact": 6,
+            "urgency": 7
+          },
+          "factorRationales": {
+            "scopeImpact": "Affects customer checkout calculation and fulfillment operations.",
+            "timeCostImpact": "Depends heavily on integration with shipping carriers or custom rule engines.",
+            "dependencyImpact": "Required to finalize checkout cost totals.",
+            "urgency": "Must be defined prior to launch and order fulfillment."
+          },
+          "evidence": [
+            {
+              "sourceType": "email",
+              "sourceLabel": "Client E-commerce Discovery Email",
+              "excerpt": "For delivery, we want fast shipping and reasonable delivery options depending on the order, though we still need to work out delivery rules and regions later.",
+              "locationHint": null,
+              "confidenceNote": "General goal expressed, but specific delivery rules and regions are unconfirmed."
+            }
+          ],
+          "ambiguityNotes": "Specific delivery rules, carrier integrations, and supported geographic regions are undefined."
+        }
+      ],
+      "missingDecisions": [
+        {
+          "tempKey": "gap-1",
+          "title": "Online Payment Provider Selection",
+          "description": "Selection of the third-party payment gateway or merchant account provider to handle online transactions during checkout.",
+          "impactSummary": "Without a chosen payment provider, checkout integration cannot be built and online payments cannot be processed.",
+          "severity": "high",
+          "relatedRequirementTempKeys": [
+            "req-6"
+          ],
+          "suggestedQuestion": "Which online payment provider (e.g., Stripe, PayPal, Authorize.Net) do you intend to use for processing customer transactions?"
+        },
+        {
+          "tempKey": "gap-2",
+          "title": "Delivery Rules and Regions Definition",
+          "description": "Establishment of shipping regions, delivery rate calculation rules, and carrier partnerships.",
+          "impactSummary": "Without delivery rules and regions, shipping costs cannot be accurately calculated during checkout.",
+          "severity": "medium",
+          "relatedRequirementTempKeys": [
+            "req-7"
+          ],
+          "suggestedQuestion": "What are the specific geographic regions you will ship to, and how should shipping rates be calculated?"
+        }
+      ],
+      "clarificationQuestions": [
+        {
+          "tempKey": "clar-1",
+          "question": "Which online payment provider (e.g., Stripe, PayPal) do you plan to integrate for processing customer payments during checkout?",
+          "context": "The client mentioned that customers must complete online payment during checkout, but noted that a provider has not been chosen yet.",
+          "recipientRole": "Project Sponsor",
+          "targetMissingDecisionTempKey": "gap-1",
+          "targetRequirementTempKey": "req-6"
+        },
+        {
+          "tempKey": "clar-2",
+          "question": "Could you provide details on your target shipping regions and how shipping rates or delivery options should be calculated?",
+          "context": "The client expressed a desire for fast shipping and reasonable delivery options, but noted that delivery rules and regions need to be worked out later.",
+          "recipientRole": "Project Sponsor",
+          "targetMissingDecisionTempKey": "gap-2",
+          "targetRequirementTempKey": "req-7"
+        }
+      ]
+    }
+  },
+  "brief-b-college": {
+    "briefId": "brief-b-college",
+    "modelName": "gemini-3.5-flash-lite",
+    "promptVersion": "extract-requirements-v1",
+    "executedAt": "2026-12-05T17:49:04.012Z",
+    "extractedOutput": {
+      "analysisSummary": "The notes outline foundational requirements for the Greenfield College Academic Portal, focusing on role-based access, student record management, faculty attendance entry, reporting, and known unresolved policies regarding attendance corrections and alerts.",
+      "confirmedRequirements": [
+        {
+          "tempKey": "req-1",
+          "title": "Role-Based Permissions Enforcement",
+          "description": "The system must enforce role-based permissions across Admins, Faculty, and Students, restricting admins to campus-wide settings, faculty to assigned course sections, and students to their own profile and attendance.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 9,
+            "timeCostImpact": 6,
+            "dependencyImpact": 9,
+            "urgency": 8
+          },
+          "factorRationales": {
+            "scopeImpact": "Governs access rights across the entire application and all user types.",
+            "timeCostImpact": "Requires implementing a robust RBAC middleware and UI access control.",
+            "dependencyImpact": "Acts as a foundational prerequisite for all other modules and views.",
+            "urgency": "Crucial security and architecture pillar required early."
+          },
+          "evidence": [
+            {
+              "sourceType": "note",
+              "sourceLabel": "Campus Operations Workshop Notes",
+              "excerpt": "1. Role-Based Permissions: The system must enforce role-based permissions across Admins, Faculty, and Students. Admins manage campus-wide settings, faculty can access only the course sections assigned to them, and students can view only their own profile and attendance.",
+              "locationHint": "Section 1",
+              "confidenceNote": "High confidence as explicit permissions are specified."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-2",
+          "title": "Student Record Management and Search",
+          "description": "Office staff and admins must be able to create, update, and search student records including student ID, full name, department, and enrollment status.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 7,
+            "timeCostImpact": 5,
+            "dependencyImpact": 7,
+            "urgency": 7
+          },
+          "factorRationales": {
+            "scopeImpact": "Core administrative capability for student lifecycle data.",
+            "timeCostImpact": "Standard CRUD forms and search indexing.",
+            "dependencyImpact": "Prerequisite for course enrollment and attendance tracking.",
+            "urgency": "Needed early to seed database records for courses and attendance."
+          },
+          "evidence": [
+            {
+              "sourceType": "note",
+              "sourceLabel": "Campus Operations Workshop Notes",
+              "excerpt": "2. Student Records: Office staff and admins must be able to create, update, and search student records including student ID, full name, department, and enrollment status.",
+              "locationHint": "Section 2",
+              "confidenceNote": "High confidence for required record fields."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-3",
+          "title": "Faculty Daily Attendance Entry",
+          "description": "Faculty members need to log in, open their assigned classes, and mark daily attendance (present, absent, or late) for enrolled students.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 8,
+            "timeCostImpact": 5,
+            "dependencyImpact": 6,
+            "urgency": 8
+          },
+          "factorRationales": {
+            "scopeImpact": "Core feature pillar for the academic portal.",
+            "timeCostImpact": "Moderate effort to build interactive class roster and attendance status inputs.",
+            "dependencyImpact": "Required for downstream attendance percentage reports.",
+            "urgency": "Core user journey for faculty."
+          },
+          "evidence": [
+            {
+              "sourceType": "note",
+              "sourceLabel": "Campus Operations Workshop Notes",
+              "excerpt": "3. Faculty Access & Attendance Entry: Faculty members need to log in, open their assigned classes, and mark daily attendance (present, absent, or late) for enrolled students.",
+              "locationHint": "Section 3",
+              "confidenceNote": "High confidence."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-4",
+          "title": "Attendance Reports Generation and Export",
+          "description": "Faculty and department coordinators must be able to view and export attendance percentage reports filtered by course section, date range, or student.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 7,
+            "timeCostImpact": 6,
+            "dependencyImpact": 5,
+            "urgency": 6
+          },
+          "factorRationales": {
+            "scopeImpact": "Provides essential oversight and export capability for academic operations.",
+            "timeCostImpact": "Requires filtering logic and export format generation (e.g., CSV/PDF).",
+            "dependencyImpact": "Depends on the daily attendance entry data.",
+            "urgency": "Important for institutional monitoring."
+          },
+          "evidence": [
+            {
+              "sourceType": "note",
+              "sourceLabel": "Campus Operations Workshop Notes",
+              "excerpt": "4. Attendance Reports: Faculty and department coordinators must be able to view and export attendance percentage reports filtered by course section, date range, or student.",
+              "locationHint": "Section 4",
+              "confidenceNote": "High confidence."
+            }
+          ],
+          "ambiguityNotes": null
+        }
+      ],
+      "unclearRequirements": [
+        {
+          "tempKey": "req-5",
+          "title": "Attendance Corrections Workflow",
+          "description": "Faculty need to correct an attendance entry after class if a student arrived late or was marked wrong, but approval requirements and time windows are undecided.",
+          "category": "functional",
+          "classification": "unclear",
+          "importanceFactors": {
+            "scopeImpact": 5,
+            "timeCostImpact": 4,
+            "dependencyImpact": 4,
+            "urgency": 5
+          },
+          "factorRationales": {
+            "scopeImpact": "Adds exception-handling workflow to the attendance module.",
+            "timeCostImpact": "Requires audit logging and potential approval queues depending on policy.",
+            "dependencyImpact": "Ties into attendance entry and reporting integrity.",
+            "urgency": "Needed before finalizing attendance module workflows."
+          },
+          "evidence": [
+            {
+              "sourceType": "note",
+              "sourceLabel": "Campus Operations Workshop Notes",
+              "excerpt": "5. Attendance Corrections: Sometimes faculty need to correct an attendance entry after class if a student arrived late or was marked wrong, though the college has not decided who must approve corrections or how late edits are allowed.",
+              "locationHint": "Section 5",
+              "confidenceNote": "Explicitly states lack of decision on approval and edit windows."
+            }
+          ],
+          "ambiguityNotes": "Approval roles and edit time limits are completely undecided."
+        },
+        {
+          "tempKey": "req-6",
+          "title": "Attendance Low-Standing Student Alerts",
+          "description": "Students whose attendance drops below expected standing need to be notified early, but the notification mechanism and channel are undecided.",
+          "category": "functional",
+          "classification": "unclear",
+          "importanceFactors": {
+            "scopeImpact": 6,
+            "timeCostImpact": 5,
+            "dependencyImpact": 4,
+            "urgency": 5
+          },
+          "factorRationales": {
+            "scopeImpact": "Introduces automated student notification triggers.",
+            "timeCostImpact": "Involves notification dispatch infrastructure (email, SMS, or portal notifications).",
+            "dependencyImpact": "Depends on attendance percentage calculation and reporting metrics.",
+            "urgency": "Important student success feature for early warning."
+          },
+          "evidence": [
+            {
+              "sourceType": "note",
+              "sourceLabel": "Campus Operations Workshop Notes",
+              "excerpt": "6. Attendance Alerts: Students whose attendance drops below expected standing need to be notified early, but we have not decided the notification mechanism or channel yet.",
+              "locationHint": "Section 6",
+              "confidenceNote": "Explicitly notes missing decision on notification channels."
+            }
+          ],
+          "ambiguityNotes": "Notification mechanism and communication channels are not specified."
+        }
+      ],
+      "missingDecisions": [
+        {
+          "tempKey": "gap-1",
+          "title": "Attendance Correction Approval and Time Limits",
+          "description": "The college has not decided who must approve post-class attendance corrections or what time limits apply for making late edits.",
+          "impactSummary": "Without this decision, developers cannot implement access controls or workflow restrictions for attendance record modifications.",
+          "severity": "medium",
+          "relatedRequirementTempKeys": [
+            "req-5"
+          ],
+          "suggestedQuestion": "Who must approve attendance corrections, and what is the maximum allowable time window for faculty to submit late edits?"
+        },
+        {
+          "tempKey": "gap-2",
+          "title": "Attendance Alert Notification Mechanism",
+          "description": "The college has not decided the communication channel or mechanism for alerting students with low attendance.",
+          "impactSummary": "Without this decision, backend notification services and delivery integrations cannot be designed or implemented.",
+          "severity": "medium",
+          "relatedRequirementTempKeys": [
+            "req-6"
+          ],
+          "suggestedQuestion": "What notification channels (e.g., email, SMS, in-app portal notifications) should be used for low attendance alerts, and what threshold defines low attendance?"
+        }
+      ],
+      "clarificationQuestions": [
+        {
+          "tempKey": "clar-1",
+          "question": "Who must approve attendance corrections, and what is the maximum allowable time window for faculty to submit late edits?",
+          "context": "Source notes indicate faculty sometimes need to correct attendance entries after class, but policies regarding approvals and late edits are undecided.",
+          "recipientRole": "Academic Operations Manager",
+          "targetMissingDecisionTempKey": "gap-1",
+          "targetRequirementTempKey": "req-5"
+        },
+        {
+          "tempKey": "clar-2",
+          "question": "What notification channels (e.g., email, SMS, in-app portal notifications) should be used for low attendance alerts, and what threshold defines low attendance?",
+          "context": "Source notes state students should be notified early when attendance drops, but the notification mechanism and channel are undecided.",
+          "recipientRole": "Academic Operations Manager",
+          "targetMissingDecisionTempKey": "gap-2",
+          "targetRequirementTempKey": "req-6"
+        }
+      ]
+    }
+  },
+  "brief-c-freelancer": {
+    "briefId": "brief-c-freelancer",
+    "modelName": "gemini-3.5-flash-lite",
+    "promptVersion": "extract-requirements-v1",
+    "executedAt": "2026-12-05T17:49:04.012Z",
+    "extractedOutput": {
+      "analysisSummary": "The kickoff call transcript outlines the core functional requirements for the StudioBridge Freelancer Portal, including client project creation, collaborative file sharing, threaded project discussions, task management with statuses and deadlines, and deliverable review cycles. Areas requiring further clarification involve revision scope definitions and post-completion file-retention policies.",
+      "confirmedRequirements": [
+        {
+          "tempKey": "req-1",
+          "title": "Client Project Creation",
+          "description": "Clients must be able to create a new project by providing a project title, brief description, and overall target deadline.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 9,
+            "timeCostImpact": 4,
+            "dependencyImpact": 8,
+            "urgency": 8
+          },
+          "factorRationales": {
+            "scopeImpact": "Forms the foundational entry point for all project workflows in the portal.",
+            "timeCostImpact": "Standard CRUD functionality with basic form validation.",
+            "dependencyImpact": "All workspaces, tasks, and files rely on a parent project entity.",
+            "urgency": "Absolute prerequisite for any portal usage."
+          },
+          "evidence": [
+            {
+              "sourceType": "transcript",
+              "sourceLabel": "Founder Kickoff Call Transcript",
+              "excerpt": "Clients must be able to create a new project with a project title, brief description, and overall target deadline.",
+              "locationHint": null,
+              "confidenceNote": "Direct statement from founder defining core functionality."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-2",
+          "title": "Project File Uploads",
+          "description": "Both clients and freelancers need to upload files such as design assets and project documents inside a project workspace.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 7,
+            "timeCostImpact": 6,
+            "dependencyImpact": 6,
+            "urgency": 7
+          },
+          "factorRationales": {
+            "scopeImpact": "Key collaboration feature for sharing design assets and documents.",
+            "timeCostImpact": "Requires secure storage configuration, upload handling, and UI listing components.",
+            "dependencyImpact": "Tied to project workspaces and deliverable reviews.",
+            "urgency": "Core collaboration requirement for day-one workflows."
+          },
+          "evidence": [
+            {
+              "sourceType": "transcript",
+              "sourceLabel": "Founder Kickoff Call Transcript",
+              "excerpt": "Inside a project workspace, both clients and freelancers need to upload files such as design assets and project documents.",
+              "locationHint": null,
+              "confidenceNote": "Explicitly stated collaboration requirement."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-3",
+          "title": "Threaded Project Discussions",
+          "description": "Each project needs a project discussion area where participants can post threaded comments and reply to questions.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 6,
+            "timeCostImpact": 6,
+            "dependencyImpact": 4,
+            "urgency": 6
+          },
+          "factorRationales": {
+            "scopeImpact": "Provides communication tooling directly within the project workspace.",
+            "timeCostImpact": "Requires hierarchical comment data models and real-time or polled UI updates.",
+            "dependencyImpact": "Enhances workspace collaboration but does not block basic data setup.",
+            "urgency": "Standard collaborative feature expected in project management tools."
+          },
+          "evidence": [
+            {
+              "sourceType": "transcript",
+              "sourceLabel": "Founder Kickoff Call Transcript",
+              "excerpt": "Each project also needs a project discussion area where participants can post threaded comments and reply to questions.",
+              "locationHint": null,
+              "confidenceNote": "Clear requirement for discussion boards."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-4",
+          "title": "Task Deadlines and Tracking",
+          "description": "Tasks inside each project must support explicit deadlines and display upcoming or overdue due dates.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 8,
+            "timeCostImpact": 5,
+            "dependencyImpact": 7,
+            "urgency": 8
+          },
+          "factorRationales": {
+            "scopeImpact": "Core project management pillar for tracking time-sensitive deliverables.",
+            "timeCostImpact": "Requires date-handling logic, status visual indicators, and task list components.",
+            "dependencyImpact": "Prerequisite for freelancer progress updates and deadline monitoring.",
+            "urgency": "Essential for project delivery tracking."
+          },
+          "evidence": [
+            {
+              "sourceType": "transcript",
+              "sourceLabel": "Founder Kickoff Call Transcript",
+              "excerpt": "Tasks inside each project must support explicit deadlines and display upcoming or overdue due dates.",
+              "locationHint": null,
+              "confidenceNote": "Explicitly defined task management constraint."
+            }
+          ],
+          "ambiguityNotes": null
+        },
+        {
+          "tempKey": "req-5",
+          "title": "Freelancer Task Status Updates and Submission",
+          "description": "Freelancers must be able to update their assigned task progress across standard statuses and submit work for client review.",
+          "category": "functional",
+          "classification": "confirmed",
+          "importanceFactors": {
+            "scopeImpact": 8,
+            "timeCostImpact": 6,
+            "dependencyImpact": 7,
+            "urgency": 8
+          },
+          "factorRationales": {
+            "scopeImpact": "Enables the core workflow loop between freelancers executing work and clients reviewing it.",
+            "timeCostImpact": "Requires status state machine logic and submission workflow triggers.",
+            "dependencyImpact": "Directly depends on task creation and triggers client review cycles.",
+            "urgency": "Critical for multi-user project completion workflow."
+          },
+          "evidence": [
+            {
+              "sourceType": "transcript",
+              "sourceLabel": "Founder Kickoff Call Transcript",
+              "excerpt": "Freelancers must be able to update their assigned task progress across standard statuses and submit work for client review.",
+              "locationHint": null,
+              "confidenceNote": "Direct statement outlining freelancer role capabilities."
+            }
+          ],
+          "ambiguityNotes": null
+        }
+      ],
+      "unclearRequirements": [
+        {
+          "tempKey": "req-6",
+          "title": "Deliverable Revision Cycle Rules",
+          "description": "Clients should get a fair revision cycle on deliverables before final sign-off, but normal revisions versus out-of-scope rework rules are undefined.",
+          "category": "functional",
+          "classification": "unclear",
+          "importanceFactors": {
+            "scopeImpact": 7,
+            "timeCostImpact": 5,
+            "dependencyImpact": 6,
+            "urgency": 6
+          },
+          "factorRationales": {
+            "scopeImpact": "Affects dispute resolution and client expectations around deliverables.",
+            "timeCostImpact": "Requires business rule definitions and potentially workflow restrictions.",
+            "dependencyImpact": "Influences final sign-off and billing mechanics.",
+            "urgency": "Needs definition prior to launch to prevent scope creep."
+          },
+          "evidence": [
+            {
+              "sourceType": "transcript",
+              "sourceLabel": "Founder Kickoff Call Transcript",
+              "excerpt": "For revisions, clients should get a fair revision cycle on deliverables before final sign-off, though what counts as a normal revision versus out-of-scope rework still feels fuzzy.",
+              "locationHint": null,
+              "confidenceNote": "Founder explicitly identifies this aspect as fuzzy."
+            }
+          ],
+          "ambiguityNotes": "The threshold separating normal revisions from out-of-scope rework is currently unquantified."
+        }
+      ],
+      "missingDecisions": [
+        {
+          "tempKey": "gap-1",
+          "title": "File-Retention Policy",
+          "description": "No decision has been made on how long uploaded files are kept in storage after a project finishes.",
+          "impactSummary": "Without a retention policy, storage costs could scale indefinitely or data might be prematurely deleted without compliance backing.",
+          "severity": "medium",
+          "relatedRequirementTempKeys": [
+            "req-2"
+          ],
+          "suggestedQuestion": "What is the official file-retention policy for project uploads after a project is completed?"
+        },
+        {
+          "tempKey": "gap-2",
+          "title": "Revision Count and Scope Thresholds",
+          "description": "Lack of clear rules governing what constitutes an out-of-scope rework versus standard included revisions.",
+          "impactSummary": "Ambiguity here can cause friction between clients and freelancers regarding extra charges and project delays.",
+          "severity": "high",
+          "relatedRequirementTempKeys": [
+            "req-6"
+          ],
+          "suggestedQuestion": "How many revision cycles are included by default, and how should out-of-scope rework be flagged or charged?"
+        }
+      ],
+      "clarificationQuestions": [
+        {
+          "tempKey": "clar-1",
+          "question": "What is the official file-retention policy for project uploads after a project is completed?",
+          "context": "The founder noted that files will accumulate over time and a retention policy has not yet been decided.",
+          "recipientRole": "Founder",
+          "targetMissingDecisionTempKey": "gap-1",
+          "targetRequirementTempKey": "req-2"
+        },
+        {
+          "tempKey": "clar-2",
+          "question": "How many revision cycles are included as standard, and what specific criteria distinguish a normal revision from out-of-scope rework?",
+          "context": "The founder mentioned that the distinction between normal revisions and out-of-scope rework currently feels fuzzy.",
+          "recipientRole": "Founder",
+          "targetMissingDecisionTempKey": "gap-2",
+          "targetRequirementTempKey": "req-6"
+        }
+      ]
+    }
+  }
+}

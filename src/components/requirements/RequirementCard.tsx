@@ -7,7 +7,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import type { DeveloperApprovalStatus, Requirement } from "@/types";
+import type { DeveloperReviewDecisionStatus, Requirement } from "@/types";
 import { ApprovalActions } from "./ApprovalActions";
 import { RequirementEvidence } from "./RequirementEvidence";
 import { RequirementStatusBadge } from "./RequirementStatusBadge";
@@ -16,7 +16,7 @@ export interface RequirementCardProps {
   requirement: Requirement;
   onApprovalDecision?: (
     requirementId: string,
-    status: Exclude<DeveloperApprovalStatus, "pending">,
+    status: DeveloperReviewDecisionStatus,
     notes: string | null,
   ) => void | Promise<void>;
   actionsDisabled?: boolean;
@@ -28,9 +28,10 @@ export function RequirementCard({
   actionsDisabled = false,
 }: RequirementCardProps) {
   const { importance } = requirement;
+  const isSuperseded = requirement.approvalStatus === "superseded";
 
   return (
-    <Card>
+    <Card className={isSuperseded ? "opacity-75" : undefined}>
       <CardHeader className="space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -107,7 +108,7 @@ export function RequirementCard({
         <ApprovalActions
           requirementId={requirement.id}
           currentStatus={requirement.approvalStatus}
-          disabled={actionsDisabled}
+          disabled={actionsDisabled || isSuperseded}
           onDecision={onApprovalDecision}
         />
       </CardFooter>

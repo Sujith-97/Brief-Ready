@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { PROJECT_STATUSES } from "@/types";
-import { nonEmptyStringSchema, uuidSchema } from "./common";
+import {
+  nonEmptyStringSchema,
+  paginationQuerySchema,
+  uuidSchema,
+} from "./common";
 
 export const projectStatusSchema = z.enum(PROJECT_STATUSES);
 
@@ -17,9 +21,15 @@ export const updateProjectInputSchema = createProjectInputSchema
     status: projectStatusSchema.optional(),
   });
 
-export const projectQuerySchema = z.object({
-  projectId: uuidSchema.optional(),
-  status: projectStatusSchema.optional(),
+export const projectQuerySchema = z
+  .object({
+    projectId: uuidSchema.optional(),
+    status: projectStatusSchema.optional(),
+  })
+  .merge(paginationQuerySchema.partial());
+
+export const archiveProjectInputSchema = z.object({
+  projectId: uuidSchema,
 });
 
 export type CreateProjectInput = z.infer<typeof createProjectInputSchema>;

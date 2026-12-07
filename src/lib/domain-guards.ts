@@ -1,4 +1,30 @@
-import type { ClarificationResponse, Requirement } from "@/types";
+import type {
+  AnalysisRunStatus,
+  ClarificationResponse,
+  ClarificationReviewStatus,
+  Requirement,
+} from "@/types";
+
+/**
+ * Valid transitions for Milestone 1.2 leased synchronous analysis_runs.
+ */
+export function isValidAnalysisRunTransition(
+  fromStatus: AnalysisRunStatus,
+  toStatus: AnalysisRunStatus,
+): boolean {
+  switch (fromStatus) {
+    case "running":
+      return (
+        toStatus === "running" ||
+        toStatus === "completed" ||
+        toStatus === "failed"
+      );
+    case "failed":
+      return toStatus === "running";
+    case "completed":
+      return false;
+  }
+}
 
 /**
  * Business rule:
@@ -9,6 +35,27 @@ export function isRequirementDeveloperApproved(
   requirement: Pick<Requirement, "approvalStatus">,
 ): boolean {
   return requirement.approvalStatus === "approved";
+}
+
+export function isRequirementSuperseded(
+  requirement: Pick<Requirement, "approvalStatus">,
+): boolean {
+  return requirement.approvalStatus === "superseded";
+}
+
+export function isRequirementExcludedFromReadiness(
+  requirement: Pick<Requirement, "approvalStatus">,
+): boolean {
+  return (
+    requirement.approvalStatus === "rejected" ||
+    requirement.approvalStatus === "superseded"
+  );
+}
+
+export function canDeveloperReviewRequirement(
+  requirement: Pick<Requirement, "approvalStatus">,
+): boolean {
+  return !isRequirementSuperseded(requirement);
 }
 
 export function canCreateChecklistTaskFromRequirement(
@@ -28,4 +75,30 @@ export function requiresDeveloperClarificationReview(
     response.reviewStatus === "pending_review" ||
     response.reviewStatus === "needs_followup"
   );
+}
+
+/**
+ * Clarification answers only become "clarification" source evidence for explicitly
+ * selected requirements after a developer approves the response, and never auto-approve them.
+ */
+export function canAttachClarificationEvidence(
+  response: Pick<ClarificationResponse, "reviewStatus">,
+): boolean {
+  return response.reviewStatus === "approved";
+}
+
+/**
+ * Returns ONLY the deduplicated requirement IDs explicitly selected by the developer
+ * when approving a clarification response. Question-level associations (`requirementId`
+ * and `associatedRequirementIds`) never trigger automatic evidence attachment or approval.
+ */
+export function resolveClarificationEvidenceTargets(input: {
+  reviewStatus: ClarificationReviewStatus;
+  evidenceTargetRequirementIds?: readonly string[];
+}): string[] {
+  if (input.reviewStatus !== "approved") {
+    return [];
+  }
+
+  return Array.from(new Set(input.evidenceTargetRequirementIds ?? []));
 }

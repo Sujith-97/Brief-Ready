@@ -4,7 +4,10 @@ import * as React from "react";
 import { Check, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import type { DeveloperApprovalStatus } from "@/types";
+import type {
+  DeveloperApprovalStatus,
+  DeveloperReviewDecisionStatus,
+} from "@/types";
 
 export interface ApprovalActionsProps {
   requirementId: string;
@@ -12,7 +15,7 @@ export interface ApprovalActionsProps {
   disabled?: boolean;
   onDecision?: (
     requirementId: string,
-    status: Exclude<DeveloperApprovalStatus, "pending">,
+    status: DeveloperReviewDecisionStatus,
     notes: string | null,
   ) => void | Promise<void>;
 }
@@ -25,13 +28,23 @@ export function ApprovalActions({
 }: ApprovalActionsProps) {
   const [showNotes, setShowNotes] = React.useState(false);
   const [notes, setNotes] = React.useState("");
+  const isSuperseded = currentStatus === "superseded";
+  const effectiveDisabled = disabled || isSuperseded;
 
-  const handleAction = async (
-    status: Exclude<DeveloperApprovalStatus, "pending">,
-  ) => {
+  const handleAction = async (status: DeveloperReviewDecisionStatus) => {
+    if (effectiveDisabled) return;
     const trimmedNotes = notes.trim() || null;
     await onDecision?.(requirementId, status, trimmedNotes);
   };
+
+  if (isSuperseded) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        This requirement has been superseded by a newer analysis run; approval
+        actions are disabled.
+      </p>
+    );
+  }
 
   return (
     <div className="space-y-2.5">
@@ -40,7 +53,7 @@ export function ApprovalActions({
           type="button"
           size="sm"
           variant={currentStatus === "approved" ? "default" : "outline"}
-          disabled={disabled}
+          disabled={effectiveDisabled}
           onClick={() => void handleAction("approved")}
         >
           <Check className="h-3.5 w-3.5" />
@@ -51,7 +64,7 @@ export function ApprovalActions({
           type="button"
           size="sm"
           variant={currentStatus === "needs_revision" ? "secondary" : "outline"}
-          disabled={disabled}
+          disabled={effectiveDisabled}
           onClick={() => void handleAction("needs_revision")}
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -62,7 +75,7 @@ export function ApprovalActions({
           type="button"
           size="sm"
           variant={currentStatus === "rejected" ? "destructive" : "outline"}
-          disabled={disabled}
+          disabled={effectiveDisabled}
           onClick={() => void handleAction("rejected")}
         >
           <X className="h-3.5 w-3.5" />
@@ -73,6 +86,7 @@ export function ApprovalActions({
           type="button"
           size="sm"
           variant="ghost"
+          disabled={effectiveDisabled}
           onClick={() => setShowNotes((prev) => !prev)}
         >
           {showNotes ? "Hide Note" : "Add Review Note"}
@@ -85,7 +99,7 @@ export function ApprovalActions({
           onChange={(event) => setNotes(event.target.value)}
           placeholder="Optional developer review notes or acceptance criteria..."
           className="min-h-16 text-xs"
-          disabled={disabled}
+          disabled={effectiveDisabled}
         />
       ) : null}
     </div>

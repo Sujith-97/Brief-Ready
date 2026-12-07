@@ -1,9 +1,122 @@
+import {
+  isRequirementExcludedFromReadiness,
+  requiresDeveloperClarificationReview,
+} from "@/lib/domain-guards";
 import type {
+  ClarificationResponse,
+  MissingInformation,
   ReadinessAssessment,
   ReadinessMetrics,
   ReadinessReason,
   ReadinessStatus,
+  Requirement,
 } from "@/types";
+
+export interface BuildReadinessMetricsInput {
+  requirements: Array<
+    Pick<Requirement, "classification" | "approvalStatus">
+  >;
+  missingInformation: Array<Pick<MissingInformation, "status">>;
+  clarificationResponses: Array<Pick<ClarificationResponse, "reviewStatus">>;
+  checklistTaskCount: number;
+}
+
+/**
+ * Aggregates readiness counts while excluding rejected and superseded requirements
+ * from the active approval denominator.
+ */
+export function buildReadinessMetrics(
+  input: BuildReadinessMetricsInput,
+): ReadinessMetrics {
+  const activeRequirements = input.requirements.filter(
+    (requirement) => !isRequirementExcludedFromReadiness(requirement),
+  );
+
+  return {
+    totalRequirements: activeRequirements.length,
+    confirmedRequirements: activeRequirements.filter(
+      (requirement) => requirement.classification === "confirmed",
+    ).length,
+    unclearRequirements: activeRequirements.filter(
+      (requirement) => requirement.classification === "unclear",
+    ).length,
+    approvedRequirements: activeRequirements.filter(
+      (requirement) => requirement.approvalStatus === "approved",
+    ).length,
+    openMissingInfoCount: input.missingInformation.filter(
+      (item) => item.status === "open",
+    ).length,
+    pendingClarificationReviewCount: input.clarificationResponses.filter(
+      (response) => requiresDeveloperClarificationReview(response),
+    ).length,
+    checklistTaskCount: Math.max(0, Math.trunc(input.checklistTaskCount)),
+    rejectedRequirements: input.requirements.filter(
+      (requirement) => requirement.approvalStatus === "rejected",
+    ).length,
+    supersededRequirements: input.requirements.filter(
+      (requirement) => requirement.approvalStatus === "superseded",
+    ).length,
+  };
+}
+
+function readSafeNonNegativeInt(
+  record: Record<string, unknown>,
+  key: keyof ReadinessMetrics,
+): number {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.trunc(value)
+    : 0;
+}
+
+/**
+ * Safely hydrates persisted `readiness_assessments.metrics` JSON (including legacy `{}`
+ * snapshots created prior to migration 000004) into a complete `ReadinessMetrics` object.
+ */
+export function normalizeReadinessMetrics(raw: unknown): ReadinessMetrics {
+  const record =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+
+  return {
+    totalRequirements: readSafeNonNegativeInt(record, "totalRequirements"),
+    confirmedRequirements: readSafeNonNegativeInt(
+      record,
+      "confirmedRequirements",
+    ),
+    unclearRequirements: readSafeNonNegativeInt(record, "unclearRequirements"),
+    approvedRequirements: readSafeNonNegativeInt(
+      record,
+      "approvedRequirements",
+    ),
+    openMissingInfoCount: readSafeNonNegativeInt(
+      record,
+      "openMissingInfoCount",
+    ),
+    pendingClarificationReviewCount: readSafeNonNegativeInt(
+      record,
+      "pendingClarificationReviewCount",
+    ),
+    checklistTaskCount: readSafeNonNegativeInt(record, "checklistTaskCount"),
+    ...(record.rejectedRequirements !== undefined
+      ? {
+          rejectedRequirements: readSafeNonNegativeInt(
+            record,
+            "rejectedRequirements",
+          ),
+        }
+      : {}),
+    ...(record.supersededRequirements !== undefined
+      ? {
+          supersededRequirements: readSafeNonNegativeInt(
+            record,
+            "supersededRequirements",
+          ),
+        }
+      : {}),
+  };
+}
 
 export interface ReadinessEvaluationInput {
   projectId: string;

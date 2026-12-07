@@ -32,6 +32,8 @@ export const readinessAssessmentSchema = z.object({
     openMissingInfoCount: z.number().int().min(0),
     pendingClarificationReviewCount: z.number().int().min(0),
     checklistTaskCount: z.number().int().min(0),
+    rejectedRequirements: z.number().int().min(0).optional(),
+    supersededRequirements: z.number().int().min(0).optional(),
   }),
   reasons: z.array(readinessReasonSchema).min(1),
   assessedAt: z.string(),

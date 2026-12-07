@@ -1,11 +1,13 @@
 import { z } from "zod";
 import {
   DEVELOPER_APPROVAL_STATUSES,
+  DEVELOPER_REVIEW_DECISION_STATUSES,
   IMPORTANCE_BANDS,
   MISSING_INFO_SEVERITIES,
   MISSING_INFO_STATUSES,
   REQUIREMENT_CATEGORIES,
   REQUIREMENT_CLASSIFICATIONS,
+  REQUIREMENT_CONFLICT_KINDS,
 } from "@/types";
 import {
   importanceFactorScoresSchema,
@@ -21,13 +23,19 @@ export const requirementCategorySchema = z.enum(REQUIREMENT_CATEGORIES);
 export const developerApprovalStatusSchema = z.enum(
   DEVELOPER_APPROVAL_STATUSES,
 );
+export const developerReviewDecisionStatusSchema = z.enum(
+  DEVELOPER_REVIEW_DECISION_STATUSES,
+);
+export const requirementConflictKindSchema = z.enum(
+  REQUIREMENT_CONFLICT_KINDS,
+);
 export const importanceBandSchema = z.enum(IMPORTANCE_BANDS);
 export const missingInfoSeveritySchema = z.enum(MISSING_INFO_SEVERITIES);
 export const missingInfoStatusSchema = z.enum(MISSING_INFO_STATUSES);
 
 export const requirementApprovalActionSchema = z.object({
   requirementId: uuidSchema,
-  approvalStatus: developerApprovalStatusSchema,
+  approvalStatus: developerReviewDecisionStatusSchema,
   reviewerNotes: z.string().trim().max(2000).nullable().optional(),
 });
 
@@ -57,12 +65,28 @@ export const requirementSchema = z.object({
     weightedScore: z.number().min(0).max(10),
     priorityBand: importanceBandSchema,
     rationale: z.string().nullable(),
+    factorRationales: z
+      .object({
+        scopeImpact: z.string().max(400).optional(),
+        timeCostImpact: z.string().max(400).optional(),
+        dependencyImpact: z.string().max(400).optional(),
+        urgency: z.string().max(400).optional(),
+      })
+      .nullable()
+      .optional(),
   }),
   evidence: z.array(sourceEvidenceSchema),
   clarificationIds: z.array(uuidSchema),
   reviewerNotes: z.string().nullable(),
   approvedBy: z.string().nullable(),
   approvedAt: z.string().nullable(),
+  analysisRunId: uuidSchema.nullable().optional(),
+  ambiguityNotes: z.string().nullable().optional(),
+  supersededByRunId: uuidSchema.nullable().optional(),
+  supersededAt: z.string().nullable().optional(),
+  conflictsWithRequirementId: uuidSchema.nullable().optional(),
+  conflictKind: requirementConflictKindSchema.nullable().optional(),
+  conflictNote: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -77,6 +101,10 @@ export const missingInformationSchema = z.object({
   status: missingInfoStatusSchema,
   relatedRequirementIds: z.array(uuidSchema),
   clarificationQuestionId: uuidSchema.nullable(),
+  analysisRunId: uuidSchema.nullable().optional(),
+  suggestedQuestion: z.string().nullable().optional(),
+  resolutionNote: z.string().nullable().optional(),
+  resolvedAt: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

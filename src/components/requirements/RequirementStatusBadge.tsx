@@ -1,4 +1,12 @@
-import { Bot, CheckCircle2, Clock, HelpCircle, RotateCcw, XCircle } from "lucide-react";
+import {
+  Archive,
+  Bot,
+  CheckCircle2,
+  Clock,
+  HelpCircle,
+  RotateCcw,
+  XCircle,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type {
   DeveloperApprovalStatus,
@@ -14,7 +22,7 @@ const APPROVAL_CONFIG: Record<
   DeveloperApprovalStatus,
   {
     label: string;
-    variant: "secondary" | "success" | "destructive" | "warning";
+    variant: "secondary" | "outline" | "success" | "destructive" | "warning";
     icon: typeof Clock;
   }
 > = {
@@ -37,6 +45,11 @@ const APPROVAL_CONFIG: Record<
     label: "Developer Rejected",
     variant: "destructive",
     icon: XCircle,
+  },
+  superseded: {
+    label: "Superseded",
+    variant: "outline",
+    icon: Archive,
   },
 };
 

@@ -27,6 +27,20 @@ function validateFactorScore(name: keyof ImportanceFactorScores, value: number) 
   }
 }
 
+function calculateRawImportanceScore(factors: ImportanceFactorScores): number {
+  validateFactorScore("scopeImpact", factors.scopeImpact);
+  validateFactorScore("timeCostImpact", factors.timeCostImpact);
+  validateFactorScore("dependencyImpact", factors.dependencyImpact);
+  validateFactorScore("urgency", factors.urgency);
+
+  return (
+    factors.scopeImpact * IMPORTANCE_WEIGHTS.scopeImpact +
+    factors.timeCostImpact * IMPORTANCE_WEIGHTS.timeCostImpact +
+    factors.dependencyImpact * IMPORTANCE_WEIGHTS.dependencyImpact +
+    factors.urgency * IMPORTANCE_WEIGHTS.urgency
+  );
+}
+
 /**
  * Computes the weighted requirement importance score in the application layer:
  * (scopeImpact × 0.40) + (timeCostImpact × 0.25) + (dependencyImpact × 0.25) + (urgency × 0.10)
@@ -34,24 +48,14 @@ function validateFactorScore(name: keyof ImportanceFactorScores, value: number) 
 export function calculateImportanceScore(
   factors: ImportanceFactorScores,
 ): number {
-  validateFactorScore("scopeImpact", factors.scopeImpact);
-  validateFactorScore("timeCostImpact", factors.timeCostImpact);
-  validateFactorScore("dependencyImpact", factors.dependencyImpact);
-  validateFactorScore("urgency", factors.urgency);
-
-  const weighted =
-    factors.scopeImpact * IMPORTANCE_WEIGHTS.scopeImpact +
-    factors.timeCostImpact * IMPORTANCE_WEIGHTS.timeCostImpact +
-    factors.dependencyImpact * IMPORTANCE_WEIGHTS.dependencyImpact +
-    factors.urgency * IMPORTANCE_WEIGHTS.urgency;
-
-  return Math.round(weighted * 100) / 100;
+  const rawScore = calculateRawImportanceScore(factors);
+  return Math.round(rawScore * 100) / 100;
 }
 
 export function getImportanceBand(weightedScore: number): ImportanceBand {
   if (weightedScore >= 8) return "critical";
   if (weightedScore >= 6) return "high";
-  if (weightedScore >= 3.5) return "medium";
+  if (weightedScore >= 4) return "medium";
   return "low";
 }
 
@@ -59,11 +63,68 @@ export function buildImportanceAssessment(
   factors: ImportanceFactorScores,
   rationale: string | null = null,
 ): ImportanceAssessment {
-  const weightedScore = calculateImportanceScore(factors);
+  const rawScore = calculateRawImportanceScore(factors);
+  // Determine priority band using the unrounded weighted score before 2-decimal rounding.
+  const priorityBand = getImportanceBand(rawScore);
+  const weightedScore = Math.round(rawScore * 100) / 100;
+
   return {
     factors,
     weightedScore,
-    priorityBand: getImportanceBand(weightedScore),
+    priorityBand,
     rationale,
   };
+}
+
+const IMPORTANCE_FACTOR_LABELS: ReadonlyArray<{
+  key: keyof ImportanceFactorScores;
+  label: string;
+}> = [
+  { key: "scopeImpact", label: "Scope" },
+  { key: "timeCostImpact", label: "Time/Cost" },
+  { key: "dependencyImpact", label: "Dependency" },
+  { key: "urgency", label: "Urgency" },
+];
+
+/**
+ * Formats a deterministic importance rationale from model-supplied per-factor
+ * rationales, falling back to deterministic score breakdown if rationales are
+ * omitted or incomplete. Never injects classification ambiguity notes.
+ */
+export function formatImportanceRationale(
+  factors: ImportanceFactorScores,
+  factorRationales?: Partial<Record<keyof ImportanceFactorScores, string>>,
+): string {
+  const rawScore = calculateRawImportanceScore(factors);
+  const priorityBand = getImportanceBand(rawScore);
+  const weightedScore = Math.round(rawScore * 100) / 100;
+
+  const trimmedEntries = IMPORTANCE_FACTOR_LABELS.map(({ key, label }) => {
+    const note = factorRationales?.[key]?.trim() || null;
+    return {
+      key,
+      label,
+      score: factors[key],
+      note,
+    };
+  });
+
+  const hasAnyFactorRationale = trimmedEntries.some(
+    (entry) => entry.note !== null,
+  );
+
+  if (!hasAnyFactorRationale) {
+    const scoreBreakdown = trimmedEntries
+      .map((entry) => `${entry.label} ${entry.score}/10`)
+      .join(", ");
+    return `Weighted score ${weightedScore.toFixed(2)}/10 (${priorityBand}): ${scoreBreakdown}.`;
+  }
+
+  return trimmedEntries
+    .map((entry) =>
+      entry.note
+        ? `${entry.label} (${entry.score}/10): ${entry.note}`
+        : `${entry.label}: ${entry.score}/10`,
+    )
+    .join(" | ");
 }

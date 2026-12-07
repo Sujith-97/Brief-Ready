@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ANALYSIS_RUN_STATUSES, REANALYSIS_MODES } from "@/types";
 import {
   importanceFactorScoresSchema,
   nonEmptyStringSchema,
@@ -11,16 +12,100 @@ import {
   requirementClassificationSchema,
 } from "./requirement";
 
+export const MAX_ANALYSIS_SOURCES = 10;
+export const MIN_SOURCE_TEXT_LENGTH = 20;
+export const MAX_SOURCE_TEXT_LENGTH = 50_000;
+export const MAX_AGGREGATE_SOURCE_TEXT_LENGTH = 180_000;
+
+export const analysisRunStatusSchema = z.enum(ANALYSIS_RUN_STATUSES);
+export const reanalysisModeSchema = z.enum(REANALYSIS_MODES);
+
+export const analysisSourceInputSchema = z.object({
+  sourceTempKey: nonEmptyStringSchema.max(60),
+  sourceType: sourceTypeSchema.default("document"),
+  sourceLabel: nonEmptyStringSchema.max(140),
+  sourceText: z
+    .string()
+    .trim()
+    .min(
+      MIN_SOURCE_TEXT_LENGTH,
+      "Provide at least 20 characters of brief material.",
+    )
+    .max(MAX_SOURCE_TEXT_LENGTH),
+});
+
 export const runAnalysisRequestSchema = z.object({
   projectId: uuidSchema,
   sourceText: z
     .string()
     .trim()
-    .min(20, "Provide at least 20 characters of brief material.")
-    .max(50000),
+    .min(
+      MIN_SOURCE_TEXT_LENGTH,
+      "Provide at least 20 characters of brief material.",
+    )
+    .max(MAX_SOURCE_TEXT_LENGTH),
   sourceLabel: nonEmptyStringSchema.max(140).default("Client Input"),
   sourceType: sourceTypeSchema.default("document"),
+  reanalysisMode: reanalysisModeSchema.default("append"),
 });
+
+export const multiSourceAnalysisRequestSchema = z
+  .object({
+    projectId: uuidSchema,
+    sources: z
+      .array(analysisSourceInputSchema)
+      .min(1, "Provide at least one analysis source.")
+      .max(
+        MAX_ANALYSIS_SOURCES,
+        `At most ${MAX_ANALYSIS_SOURCES} sources may be submitted per analysis run.`,
+      ),
+    reanalysisMode: reanalysisModeSchema.default("append"),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    let aggregateLength = 0;
+    const seenTempKeys = new Set<string>();
+    const seenTypeLabels = new Set<string>();
+
+    value.sources.forEach((source, index) => {
+      aggregateLength += source.sourceText.length;
+
+      const normalizedKey = source.sourceTempKey.trim();
+      if (seenTempKeys.has(normalizedKey)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["sources", index, "sourceTempKey"],
+          message: `Duplicate sourceTempKey "${normalizedKey}". Each source must have a unique sourceTempKey.`,
+        });
+      } else {
+        seenTempKeys.add(normalizedKey);
+      }
+
+      const normalizedLabelKey = `${source.sourceType}::${source.sourceLabel.trim().toLowerCase()}`;
+      if (seenTypeLabels.has(normalizedLabelKey)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["sources", index, "sourceLabel"],
+          message: `Duplicate sourceLabel "${source.sourceLabel}" for sourceType "${source.sourceType}".`,
+        });
+      } else {
+        seenTypeLabels.add(normalizedLabelKey);
+      }
+    });
+
+    if (aggregateLength > MAX_AGGREGATE_SOURCE_TEXT_LENGTH) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sources"],
+        message: `Aggregate source character count (${aggregateLength}) exceeds the ${MAX_AGGREGATE_SOURCE_TEXT_LENGTH} character limit.`,
+      });
+    }
+  });
+
+export const runAnalysisPayloadSchema = z.union([
+  runAnalysisRequestSchema.strict(),
+  multiSourceAnalysisRequestSchema,
+]);
 
 export const aiSourceEvidenceSchema = z.object({
   sourceType: sourceTypeSchema,
@@ -28,6 +113,7 @@ export const aiSourceEvidenceSchema = z.object({
   excerpt: nonEmptyStringSchema.max(2000),
   locationHint: z.string().trim().max(160).nullable(),
   confidenceNote: z.string().trim().max(500).nullable(),
+  sourceTempKey: nonEmptyStringSchema.max(60).optional(),
 });
 
 const baseAiRequirementSchema = z.object({
@@ -58,6 +144,9 @@ export const aiConfirmedRequirementSchema = baseAiRequirementSchema.extend({
 
 export const aiUnclearRequirementSchema = baseAiRequirementSchema.extend({
   classification: z.literal("unclear"),
+  evidence: z
+    .array(aiSourceEvidenceSchema)
+    .min(1, "AI-unclear requirements must cite at least one source excerpt."),
 });
 
 export const aiMissingDecisionSchema = z.object({
@@ -98,4 +187,9 @@ export const aiAnalysisStructuredOutputSchema = z.object({
     .optional(),
 });
 
+export type AnalysisSourceInput = z.infer<typeof analysisSourceInputSchema>;
 export type RunAnalysisRequest = z.infer<typeof runAnalysisRequestSchema>;
+export type MultiSourceAnalysisRequest = z.infer<
+  typeof multiSourceAnalysisRequestSchema
+>;
+export type RunAnalysisPayload = z.infer<typeof runAnalysisPayloadSchema>;

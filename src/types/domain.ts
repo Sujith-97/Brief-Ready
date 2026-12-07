@@ -1,4 +1,6 @@
 import type {
+  AnalysisRunStatus,
+  ApiErrorCode,
   BriefSectionKey,
   BriefStatus,
   ChecklistTaskPriority,
@@ -10,10 +12,12 @@ import type {
   MissingInfoSeverity,
   MissingInfoStatus,
   ProjectStatus,
+  ReanalysisMode,
   ReadinessReasonSeverity,
   ReadinessStatus,
   RequirementCategory,
   RequirementClassification,
+  RequirementConflictKind,
   SourceType,
 } from "./enums";
 
@@ -30,6 +34,19 @@ export interface Project {
   updatedAt: string;
 }
 
+/**
+ * Grounded evidence snippet attached to a requirement.
+ *
+ * Provenance semantics (Milestone 1.2 / B2.1):
+ * - AI-extracted evidence maps unambiguously to the originating run input via
+ *   `analysisRunId`, `analysisRunSourceId` (`AnalysisRunSource.id`), and `sourceTempKey`.
+ * - `projectSourceId` identifies the project-level source entity linked by
+ *   `AnalysisRunSource.projectSourceId` and must NOT be treated as a substitute
+ *   for run-scoped `analysisRunSourceId` or `sourceTempKey`.
+ * - Clarification evidence (`sourceType === "clarification"`) traces directly to
+ *   the developer-approved `ClarificationResponse.id` via `clarificationResponseId`
+ *   rather than a parent question ID, because a question may receive multiple responses.
+ */
 export interface SourceEvidence {
   id: string;
   sourceType: SourceType;
@@ -37,6 +54,13 @@ export interface SourceEvidence {
   excerpt: string;
   locationHint: string | null;
   confidenceNote: string | null;
+  analysisRunId?: string | null;
+  analysisRunSourceId?: string | null;
+  sourceTempKey?: string | null;
+  projectSourceId?: string | null;
+  clarificationResponseId?: string | null;
+  startOffset?: number | null;
+  endOffset?: number | null;
 }
 
 /**
@@ -55,6 +79,7 @@ export interface ImportanceAssessment {
   weightedScore: number;
   priorityBand: ImportanceBand;
   rationale: string | null;
+  factorRationales?: Partial<Record<keyof ImportanceFactorScores, string>> | null;
 }
 
 export interface Requirement {
@@ -72,6 +97,18 @@ export interface Requirement {
   reviewerNotes: string | null;
   approvedBy: string | null;
   approvedAt: string | null;
+  analysisRunId?: string | null;
+  ambiguityNotes?: string | null;
+  /**
+   * Canonical run-level supersession lineage when a later run executes with
+   * `reanalysisMode = "supersede_pending"`. No one-to-one replacement requirement
+   * ID is stored because re-analysis can split, merge, add, or drop requirements.
+   */
+  supersededByRunId?: string | null;
+  supersededAt?: string | null;
+  conflictsWithRequirementId?: string | null;
+  conflictKind?: RequirementConflictKind | null;
+  conflictNote?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -90,10 +127,21 @@ export interface MissingInformation {
   status: MissingInfoStatus;
   relatedRequirementIds: string[];
   clarificationQuestionId: string | null;
+  analysisRunId?: string | null;
+  suggestedQuestion?: string | null;
+  resolutionNote?: string | null;
+  resolvedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+/**
+ * Stakeholder answer subject to explicit developer review.
+ *
+ * When `reviewStatus === "approved"`, `"clarification"` source evidence
+ * (`clarificationResponseId = id`) may be created ONLY for requirements in
+ * `evidenceTargetRequirementIds`, and never automatically approves any requirement.
+ */
 export interface ClarificationResponse {
   id: string;
   questionId: string;
@@ -104,13 +152,21 @@ export interface ClarificationResponse {
   reviewedBy: string | null;
   reviewedAt: string | null;
   reviewNotes: string | null;
+  evidenceTargetRequirementIds?: string[];
 }
 
+/**
+ * Clarification question sent to stakeholders.
+ * `requirementId` and `associatedRequirementIds` express contextual question
+ * associations only and are never implicit targets for clarification evidence.
+ */
 export interface ClarificationQuestion {
   id: string;
   projectId: string;
   missingInfoId: string | null;
   requirementId: string | null;
+  associatedRequirementIds?: string[];
+  analysisRunId?: string | null;
   question: string;
   context: string;
   recipientRole: string | null;
@@ -177,6 +233,79 @@ export interface ReadinessMetrics {
   openMissingInfoCount: number;
   pendingClarificationReviewCount: number;
   checklistTaskCount: number;
+  rejectedRequirements?: number;
+  supersededRequirements?: number;
+}
+
+export interface AnalysisRunLease {
+  claimToken: string;
+  attemptNumber: number;
+  leaseExpiresAt: string;
+}
+
+export interface AnalysisRunSource {
+  id: string;
+  analysisRunId: string;
+  projectSourceId: string;
+  sourceTempKey: string;
+  sourceLabel: string;
+  sourceType: SourceType;
+  characterCount: number;
+  orderIndex: number;
+  createdAt: string;
+}
+
+export interface AnalysisRunRecord {
+  id: string;
+  projectId: string;
+  idempotencyKey: string;
+  requestHash: string;
+  reanalysisMode: ReanalysisMode;
+  status: AnalysisRunStatus;
+  projectSummaryUsed: string | null;
+  promptVersions: {
+    extraction: string;
+    classification: string;
+    missingInfo: string;
+  };
+  modelName: string;
+  claimToken: string | null;
+  attemptNumber: number;
+  leaseExpiresAt: string | null;
+  errorCode: ApiErrorCode | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnalysisRunResultSummary {
+  runId: string;
+  projectId: string;
+  reanalysisMode: ReanalysisMode;
+  status: AnalysisRunStatus;
+  replayed: boolean;
+  confirmedCount: number;
+  unclearCount: number;
+  missingInfoCount: number;
+  clarificationQuestionCount: number;
+  supersededCount: number;
+  duplicateCandidateCount: number;
+}
+
+export interface ProjectWorkflowProgress {
+  projectId: string;
+  activeRequirementCount: number;
+  approvedRequirementCount: number;
+  supersededRequirementCount: number;
+  rejectedRequirementCount: number;
+  openMissingInfoCount: number;
+  pendingClarificationReviewCount: number;
+  checklistTaskCount: number;
+  latestAnalysisRunId: string | null;
+  latestAnalysisStatus: AnalysisRunStatus | null;
+  latestAnalysisCompletedAt: string | null;
 }
 
 export interface ReadinessAssessment {

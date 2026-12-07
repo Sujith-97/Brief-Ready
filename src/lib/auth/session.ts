@@ -4,7 +4,7 @@ import type { User } from "@supabase/supabase-js";
 import type { NextResponse } from "next/server";
 import {
   apiConfigurationError,
-  apiForbidden,
+  apiNotFound,
   apiUnauthorized,
 } from "@/lib/api/response";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -32,7 +32,7 @@ export async function getAuthenticatedUser(): Promise<
   return { status: "authenticated", user: data.user };
 }
 
-export async function requireAuthenticatedUser(): Promise<
+export async function requireAuthenticatedUser(requestId?: string): Promise<
   | { ok: true; user: User }
   | { ok: false; response: NextResponse<ApiErrorResponse> }
 > {
@@ -49,6 +49,7 @@ export async function requireAuthenticatedUser(): Promise<
             "NEXT_PUBLIC_SUPABASE_ANON_KEY",
           ],
         },
+        requestId,
       ),
     };
   }
@@ -58,6 +59,7 @@ export async function requireAuthenticatedUser(): Promise<
       ok: false,
       response: apiUnauthorized(
         "Sign in with Supabase Auth before accessing BriefReady APIs.",
+        requestId,
       ),
     };
   }
@@ -69,17 +71,17 @@ export async function requireAuthenticatedUser(): Promise<
  * Ownership-checking convention for server handlers and services.
  * Database RLS enforces owner_id = auth.uid(), and application logic double-checks
  * ownerId before mutations or cross-entity operations.
+ * Per M1.1 contract design, nonexistent and unowned resources both return 404 NOT_FOUND.
  */
 export function assertResourceOwnership(
-  resourceOwnerId: string,
+  resourceOwnerId: string | null | undefined,
   authenticatedUserId: string,
+  requestId?: string,
 ): { ok: true } | { ok: false; response: NextResponse<ApiErrorResponse> } {
-  if (resourceOwnerId !== authenticatedUserId) {
+  if (!resourceOwnerId || resourceOwnerId !== authenticatedUserId) {
     return {
       ok: false,
-      response: apiForbidden(
-        "This project resource belongs to a different owner.",
-      ),
+      response: apiNotFound("Requested resource was not found.", requestId),
     };
   }
 

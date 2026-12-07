@@ -43,9 +43,18 @@ export const DEVELOPER_APPROVAL_STATUSES = [
   "approved",
   "rejected",
   "needs_revision",
+  "superseded",
 ] as const;
 export type DeveloperApprovalStatus =
   (typeof DEVELOPER_APPROVAL_STATUSES)[number];
+
+export const DEVELOPER_REVIEW_DECISION_STATUSES = [
+  "approved",
+  "rejected",
+  "needs_revision",
+] as const;
+export type DeveloperReviewDecisionStatus =
+  (typeof DEVELOPER_REVIEW_DECISION_STATUSES)[number];
 
 export const IMPORTANCE_BANDS = ["low", "medium", "high", "critical"] as const;
 export type ImportanceBand = (typeof IMPORTANCE_BANDS)[number];
@@ -143,9 +152,39 @@ export const API_ERROR_CODES = [
   "FORBIDDEN",
   "NOT_FOUND",
   "CONFLICT",
+  "PAYLOAD_TOO_LARGE",
   "UNPROCESSABLE_ENTITY",
   "NOT_IMPLEMENTED",
   "CONFIGURATION_ERROR",
+  "UPSTREAM_ERROR",
+  "GATEWAY_TIMEOUT",
+  "AI_INVALID_OUTPUT",
+  "GROUNDING_ERROR",
+  "SERVICE_UNAVAILABLE",
   "INTERNAL_ERROR",
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
+
+/**
+ * Approved Milestone 1.2 synchronous leased analysis_runs lifecycle:
+ * - Initial claim or reclaim of an expired/failed run enters "running" with incremented attemptNumber and fresh claimToken.
+ * - Fenced completion transitions with matching claimToken: "running" -> "completed" | "failed".
+ * - Retry or stale recovery: expired "running" | "failed" -> "running".
+ * Queued/cancelled states are excluded because POST /api/analysis executes synchronously without a job queue or cancel API.
+ */
+export const ANALYSIS_RUN_STATUSES = [
+  "running",
+  "completed",
+  "failed",
+] as const;
+export type AnalysisRunStatus = (typeof ANALYSIS_RUN_STATUSES)[number];
+
+export const REANALYSIS_MODES = ["append", "supersede_pending"] as const;
+export type ReanalysisMode = (typeof REANALYSIS_MODES)[number];
+
+export const REQUIREMENT_CONFLICT_KINDS = [
+  "duplicate_candidate",
+  "contradiction_candidate",
+] as const;
+export type RequirementConflictKind =
+  (typeof REQUIREMENT_CONFLICT_KINDS)[number];
