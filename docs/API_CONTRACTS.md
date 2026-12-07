@@ -234,4 +234,4 @@ Implemented in `P4.8` under the MVP-First Development Policy ([`src/services/bri
 ### `PATCH /api/brief`
 
 - Body (`.strict()` `updateBriefSectionInputSchema`): `{ briefId, sectionId, title?, content?, status?: "draft" | "ready_for_review" | "finalized" }` (at least one updatable field required).
-- Enforces brief ownership (`404`), non-archived parent project (`409`), and Decision `D13` `'finalized'` immutability (`409 CONFLICT`), then invokes `update_requirement_brief_section` to persist section edits or status transitions atomically and returns `{ brief }` (`200 OK`).
+- Enforces brief ownership (`404`), non-archived parent project (`409`), and `'finalized'` immutability (`409 CONFLICT`) in both `SupabaseBriefService.updateSection` and database migration `20261207000010` (`update_requirement_brief_section()` + `trg_requirement_briefs_finalized_immutable` `BEFORE UPDATE` trigger), then persists section edits or status transitions atomically and returns `{ brief }` (`200 OK`).

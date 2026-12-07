@@ -655,6 +655,31 @@ function createBriefMockSupabase(
           };
         }
 
+        const parentProject = store.projects.find(
+          (p) => p.id === target.project_id && p.owner_id === authUserId,
+        );
+        if (parentProject?.status === "archived") {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[CONFLICT] Cannot edit requirement briefs for an archived project.",
+            },
+          };
+        }
+
+        if (target.status === "finalized") {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[CONFLICT] Finalized brief versions are immutable and cannot be modified or reverted. Generate a new brief version instead.",
+            },
+          };
+        }
+
         const idx = target.sections.findIndex((s) => s.id === sectionId);
         if (idx === -1) {
           return {
@@ -904,12 +929,26 @@ describe("SupabaseBriefService (P4.8 generation, provenance, editing & regenerat
       status: "ready_for_review",
     });
 
+    // Editing a ready_for_review brief section remains permitted before finalization
+    const editedInReview = await service.updateSection(ctx, {
+      briefId: v1.id,
+      sectionId: objectivesSection.id,
+      content: "1. Cut freight dispatch turnaround by 45%.",
+    });
+    expect(editedInReview.status).toBe("ready_for_review");
+    expect(editedInReview.sections[1]?.content).toBe(
+      "1. Cut freight dispatch turnaround by 45%.",
+    );
+
     // Reopen / reload brief -> manual edits retained intact; original source records untouched
     const reloaded = await service.getLatestBrief(ctx, PROJ_A);
     expect(reloaded?.sections[0]?.content).toBe(
       "Developer-authored custom executive overview.",
     );
     expect(reloaded?.sections[1]?.title).toBe("Confirmed Business Objectives");
+    expect(reloaded?.sections[1]?.content).toBe(
+      "1. Cut freight dispatch turnaround by 45%.",
+    );
     expect(reloaded?.status).toBe("ready_for_review");
     expect(
       store.requirements.find((r) => r.id === REQ_FUNC_APPROVED)?.description,
@@ -934,7 +973,7 @@ describe("SupabaseBriefService (P4.8 generation, provenance, editing & regenerat
       service.generateBrief(ctx, { projectId: PROJ_A }),
     ).rejects.toThrowError(ConflictAppError);
 
-    // 4. Finalize v1 -> subsequent section edit blocked with 409 CONFLICT
+    // 4. Finalize v1 -> subsequent section/title/status edits blocked via BOTH service & direct RPC call
     const finalized = await service.updateSection(ctx, {
       briefId: v1.id,
       sectionId: overviewSection.id,
@@ -949,7 +988,53 @@ describe("SupabaseBriefService (P4.8 generation, provenance, editing & regenerat
       }),
     ).rejects.toThrowError(ConflictAppError);
 
-    // 5. Explicit confirmed regeneration -> creates v2 including newly approved REQ-004 while preserving v1 in history
+    await expect(
+      service.updateSection(ctx, {
+        briefId: v1.id,
+        sectionId: overviewSection.id,
+        status: "draft",
+      }),
+    ).rejects.toThrowError(ConflictAppError);
+
+    // Direct RPC bypass attempt against finalized brief also fails with [CONFLICT]
+    const directRpcSectionTamper = await ctx.supabase.rpc(
+      "update_requirement_brief_section",
+      {
+        p_brief_id: v1.id,
+        p_section_id: overviewSection.id,
+        p_title: "Tampered Title",
+        p_content: "Direct RPC tamper attempt",
+        p_status: null,
+      },
+    );
+    expect(directRpcSectionTamper.error?.message).toMatch(/\[CONFLICT\]/);
+
+    const directRpcStatusRevert = await ctx.supabase.rpc(
+      "update_requirement_brief_section",
+      {
+        p_brief_id: v1.id,
+        p_section_id: overviewSection.id,
+        p_title: null,
+        p_content: null,
+        p_status: "ready_for_review",
+      },
+    );
+    expect(directRpcStatusRevert.error?.message).toMatch(/\[CONFLICT\]/);
+
+    // Cross-user direct RPC invocation blocked with [NOT_FOUND]
+    const crossUserDirectRpc = await createBriefMockSupabase(store, USER_B).rpc(
+      "update_requirement_brief_section",
+      {
+        p_brief_id: v1.id,
+        p_section_id: overviewSection.id,
+        p_title: null,
+        p_content: "Unauthorized direct RPC edit",
+        p_status: null,
+      },
+    );
+    expect(crossUserDirectRpc.error?.message).toMatch(/\[NOT_FOUND\]/);
+
+    // 5. Explicit confirmed regeneration -> creates v2 including newly approved REQ-004 while preserving finalized v1 in history
     const v2 = await service.generateBrief(ctx, {
       projectId: PROJ_A,
       confirmRegenerate: true,
@@ -957,6 +1042,7 @@ describe("SupabaseBriefService (P4.8 generation, provenance, editing & regenerat
     expect(v2.version).toBe(2);
     expect(v2.approvedRequirementIds).toContain(REQ_PENDING);
     expect(store.briefs).toHaveLength(2);
+    expect(store.briefs[0]?.status).toBe("finalized");
     expect(store.briefs[0]?.sections[0]?.content).toBe(
       "Developer-authored custom executive overview.",
     );

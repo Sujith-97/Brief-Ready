@@ -2084,6 +2084,16 @@ describe("brief API routes (P4.8 GET, POST & PATCH integration)", () => {
               error: { code: "P0002", message: "[NOT_FOUND] Brief missing." },
             };
           }
+          if (row.status === "finalized") {
+            return {
+              data: null,
+              error: {
+                code: "P0001",
+                message:
+                  "[CONFLICT] Finalized brief versions are immutable and cannot be modified or reverted.",
+              },
+            };
+          }
           const sections = row.sections as Array<Record<string, unknown>>;
           const section = sections.find((s) => s.id === params.p_section_id);
           if (!section) {
@@ -2177,10 +2187,25 @@ describe("brief API routes (P4.8 GET, POST & PATCH integration)", () => {
             briefId,
             sectionId,
             content: "Edited project overview from PATCH.",
+            status: "ready_for_review",
           }),
         }),
       );
       expect(patchEdit.status).toBe(200);
+
+      // Review-state brief can continue to be edited cleanly
+      const patchReviewEdit = await updateBriefSection(
+        new Request("http://localhost/api/brief", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            briefId,
+            sectionId,
+            content: "Edited again while ready_for_review.",
+          }),
+        }),
+      );
+      expect(patchReviewEdit.status).toBe(200);
 
       // 5. Regenerate without confirmRegenerate -> 409 CONFLICT
       const unconfirmedRegen = await generateBrief(
@@ -2218,6 +2243,48 @@ describe("brief API routes (P4.8 GET, POST & PATCH integration)", () => {
         }),
       );
       expect(postFinalizeEdit.status).toBe(409);
+
+      const postFinalizeStatusRevert = await updateBriefSection(
+        new Request("http://localhost/api/brief", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            briefId,
+            sectionId,
+            status: "draft",
+          }),
+        }),
+      );
+      expect(postFinalizeStatusRevert.status).toBe(409);
+
+      // Direct authenticated RPC tamper on finalized brief also blocked with [CONFLICT]
+      const directRpcBlocked = await mockSupabase.rpc(
+        "update_requirement_brief_section",
+        {
+          p_brief_id: briefId,
+          p_section_id: sectionId,
+          p_title: null,
+          p_content: "Bypass attempt",
+          p_status: "draft",
+        },
+      );
+      expect(directRpcBlocked.error?.message).toMatch(/\[CONFLICT\]/);
+
+      // Unauthorized user PATCH -> 404 NOT_FOUND
+      activeUserId = OTHER_USER_ID;
+      const crossUserPatch = await updateBriefSection(
+        new Request("http://localhost/api/brief", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            briefId,
+            sectionId,
+            content: "Unauthorized edit attempt",
+          }),
+        }),
+      );
+      expect(crossUserPatch.status).toBe(404);
+      activeUserId = USER_ID;
 
       const confirmedRegen = await generateBrief(
         new Request("http://localhost/api/brief", {

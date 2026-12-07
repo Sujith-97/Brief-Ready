@@ -168,6 +168,9 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
   const sourceWriteRpcsSql = readMigration(
     "20261207000009_project_source_write_rpcs.sql",
   );
+  const finalizedBriefImmutabilitySql = readMigration(
+    "20261207000010_enforce_finalized_brief_immutability.sql",
+  );
 
   it("keeps baseline untouched, orders migrations chronologically, and passes balanced SQL lexing", () => {
     expect(migrationFiles).toEqual([
@@ -181,6 +184,7 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       "20261207000007_role_grants_and_privilege_hardening.sql",
       "20261207000008_fix_analysis_run_greatest_least.sql",
       "20261207000009_project_source_write_rpcs.sql",
+      "20261207000010_enforce_finalized_brief_immutability.sql",
     ]);
 
     for (const file of migrationFiles) {
@@ -733,7 +737,7 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       .replace(/\/\*[\s\S]*?\*\//g, "");
     expect(strippedFix).not.toMatch(/\b(grant|revoke|drop|alter|create table|create trigger|create policy)\b/i);
 
-    // Compute final active function definitions across all 10 chronological migrations
+    // Compute final active function definitions across all chronological migrations
     const activeFunctions = new Map<string, string>();
     for (const file of migrationFiles) {
       const sql = readMigration(file);
@@ -747,9 +751,12 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       }
     }
 
-    expect(activeFunctions.size).toBe(22);
+    expect(activeFunctions.size).toBe(23);
     expect(activeFunctions.has("public.create_project_source")).toBe(true);
     expect(activeFunctions.has("public.update_project_source")).toBe(true);
+    expect(activeFunctions.has("public.enforce_finalized_brief_immutability")).toBe(
+      true,
+    );
     for (const [fnName, activeSql] of activeFunctions.entries()) {
       expect(activeSql, `${fnName} still uses invalid pg_catalog.greatest/least`).not.toMatch(
         /pg_catalog\.(greatest|least)\s*\(/i,
@@ -931,6 +938,76 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
     );
     expect(updateBody.search(/v_next_text\s*:=\s*pg_catalog\.btrim\(/i)).toBeLessThan(
       updateBody.search(/pg_catalog\.md5\(v_next_text\)/i),
+    );
+  });
+
+  it("P4.8.1 (000010): enforces finalized brief immutability in both trigger and update_requirement_brief_section() RPC with strict ACLs", () => {
+    const triggerBody = extractFunctionBody(
+      finalizedBriefImmutabilitySql,
+      "enforce_finalized_brief_immutability",
+    );
+    expect(triggerBody).toMatch(/if\s+old\.status\s*=\s*'finalized'\s+then/i);
+    expect(triggerBody).toMatch(/\[CONFLICT\]/);
+
+    const updateRpcMatch = finalizedBriefImmutabilitySql.match(
+      /create or replace function public\.update_requirement_brief_section\([\s\S]*?\$\$[\s\S]*?\$\$;/i,
+    );
+    expect(updateRpcMatch?.[0]).toBeTruthy();
+    expect(updateRpcMatch![0]).toMatch(/security definer/i);
+    expect(updateRpcMatch![0]).toMatch(/set search_path = ''/i);
+
+    const updateRpcBody = extractFunctionBody(
+      finalizedBriefImmutabilitySql,
+      "update_requirement_brief_section",
+    );
+    expect(updateRpcBody).toMatch(/v_user_id uuid := auth\.uid\(\)/i);
+    expect(updateRpcBody).toMatch(/\[UNAUTHORIZED\]/);
+    expect(updateRpcBody).toMatch(/\[VALIDATION_ERROR\]/);
+    expect(updateRpcBody).toMatch(/\[NOT_FOUND\][\s\S]*using errcode = 'P0002'/i);
+    expect(updateRpcBody).toMatch(/v_project\.status = 'archived'/i);
+    expect(updateRpcBody).toMatch(/if\s+v_brief\.status\s*=\s*'finalized'\s+then/i);
+    expect(updateRpcBody).toMatch(/\[CONFLICT\]/);
+
+    const projLockIdx = updateRpcBody.search(/from public\.projects p[^;]*?for update/i);
+    const briefLockIdx = updateRpcBody.search(/from public\.requirement_briefs rb[^;]*?for update/i);
+    expect(projLockIdx).toBeGreaterThan(-1);
+    expect(briefLockIdx).toBeGreaterThan(projLockIdx);
+
+    for (const catalogFn of [
+      "btrim",
+      "char_length",
+      "jsonb_array_elements",
+      "jsonb_agg",
+      "jsonb_build_object",
+    ]) {
+      const unqualified = new RegExp(`(?<!pg_catalog\\.)\\b${catalogFn}\\s*\\(`, "i");
+      expect(updateRpcBody).not.toMatch(unqualified);
+    }
+
+    const stripped0010 = finalizedBriefImmutabilitySql
+      .replace(/--.*$/gm, "")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+
+    expect(stripped0010).toMatch(
+      /create trigger trg_requirement_briefs_finalized_immutable\s+before update on public\.requirement_briefs\s+for each row execute function public\.enforce_finalized_brief_immutability\(\);/i,
+    );
+    expect(stripped0010).toMatch(
+      /alter function public\.enforce_finalized_brief_immutability\(\) owner to postgres;/i,
+    );
+    expect(stripped0010).toMatch(
+      /revoke all on function public\.enforce_finalized_brief_immutability\(\) from public, anon, authenticated, service_role;/i,
+    );
+    expect(stripped0010).toMatch(
+      /alter function public\.update_requirement_brief_section\(uuid, text, text, text, text\) owner to postgres;/i,
+    );
+    expect(stripped0010).toMatch(
+      /revoke all on function public\.update_requirement_brief_section\(uuid, text, text, text, text\) from public, anon, service_role;\s*grant execute on function public\.update_requirement_brief_section\(uuid, text, text, text, text\) to authenticated;/i,
+    );
+    expect(stripped0010).not.toMatch(
+      /\bgrant\b[^;]*?\bto\s+[^;]*\b(public|anon|service_role)\b/i,
+    );
+    expect(stripped0010).not.toMatch(
+      /\bgrant\b[^;]*?\bon\s+(?:table\s+)?public\.requirement_briefs\b/i,
     );
   });
 });

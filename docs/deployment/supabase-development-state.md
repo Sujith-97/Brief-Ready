@@ -1,6 +1,6 @@
 # BriefReady — Live Supabase Development Database State
 
-**Inspection Date:** `2026-12-07` (Initial baseline `UTC 13:02–13:05`; updated post-Migration `000009` deployment & live verification `UTC 15:58–16:04`)
+**Inspection Date:** `2026-12-07` (Initial baseline `UTC 13:02–13:05`; updated post-Migration `000009` `UTC 15:58–16:04` and post-Migration `000010` P4.8.1 `UTC 18:31–18:35`)
 **Target Project:** `Brief Ready Development`
 **Project Ref:** `ubgompdlvsubvhatafao`
 **Region:** `ap-northeast-2`
@@ -14,7 +14,7 @@
 This document separates verified live catalog evidence from migration intent and pending application work:
 
 - **Verified live database facts:** Directly observed via `supabase projects list`, `supabase migration list --remote`, `supabase db push --remote=ubgompdlvsubvhatafao`, and live SQL queries against PostgreSQL system catalogs (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_namespace`, `pg_roles`, `supabase_migrations.schema_migrations`) on `ubgompdlvsubvhatafao`.
-- **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000009` (with `000001`–`000008` verified live in Phase 3.3.3 and `000009` verified live in `P4.2.6`).
+- **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000010` (with `000001`–`000008` verified live in Phase 3.3.3, `000009` in `P4.2.6`, and `000010` in `P4.8.1`).
 - **Application-level assumptions:** Next.js/TypeScript runtime usage expected across Phase 4 based on `src/types/database.ts`, Zod schemas in `src/lib/validation/`, and service classes in `src/services/`.
 - **Unverified items:** Live authenticated Next.js App Router -> Supabase round-trip for `POST`/`PATCH /api/projects/[projectId]/sources` (`501 NOT_IMPLEMENTED` pending post-`000009` RPC wiring) and `POST /api/analysis` (`P4.4`).
 
@@ -55,7 +55,7 @@ All rows currently present in `ubgompdlvsubvhatafao` originate from the syntheti
 
 ## 2. Migration History (`0` Pending, `0` Discrepancy)
 
-Both `supabase migration list --remote` and `SELECT version, name FROM supabase_migrations.schema_migrations` confirm all `10` local migration files match remote applied history identically:
+Both `supabase migration list --remote` and `SELECT version, name FROM supabase_migrations.schema_migrations` confirm all `11` local migration files match remote applied history cleanly (`000010` applied in `P4.8.1`):
 
 | Version | Migration Name | Local File (`supabase/migrations/`) | Verified Local SHA-256 | Remote Status |
 | :--- | :--- | :--- | :--- | :--- |
@@ -69,6 +69,7 @@ Both `supabase migration list --remote` and `SELECT version, name FROM supabase_
 | `20261207000007` | `role_grants_and_privilege_hardening` | [`20261207000007_role_grants_and_privilege_hardening.sql`](../../supabase/migrations/20261207000007_role_grants_and_privilege_hardening.sql) | `c0ce485c8b5b94a79e3abb93cda2d2bebf8e17e11e6c8db86dc6a796dbf6a58c` | Applied |
 | `20261207000008` | `fix_analysis_run_greatest_least` | [`20261207000008_fix_analysis_run_greatest_least.sql`](../../supabase/migrations/20261207000008_fix_analysis_run_greatest_least.sql) | `edf5f4d038f6c221ef7bb90f3a313e5c43f89453539a7c86a64624330699aa9c` | Applied |
 | `20261207000009` | `project_source_write_rpcs` | [`20261207000009_project_source_write_rpcs.sql`](../../supabase/migrations/20261207000009_project_source_write_rpcs.sql) | `3818b6bb61856b3edf2f2802470136814254041060578c31eac5b2fa74e3bce4` | Applied (`P4.2.6`) |
+| `20261207000010` | `enforce_finalized_brief_immutability` | [`20261207000010_enforce_finalized_brief_immutability.sql`](../../supabase/migrations/20261207000010_enforce_finalized_brief_immutability.sql) | `fafc4b5f6579cc6c687dc540da9b70672026e659d77363de61578eee808c183f` | Applied (`P4.8.1`) |
 
 ---
 
@@ -242,13 +243,14 @@ Live inspection confirms `22` functions exist in `public`, all owned by `postgre
 
 ## 6. Trigger & Index Inventory
 
-### 6.1 Active Triggers (`13` Triggers Across `public`, All Enabled `O`)
+### 6.1 Active Triggers (`14` Triggers Across `public`, All Enabled `O`)
 
 - **`set_updated_at()` `BEFORE UPDATE` triggers (`8`):** `trg_analysis_runs_updated_at`, `trg_checklist_tasks_updated_at`, `trg_clarification_questions_updated_at`, `trg_missing_info_updated_at`, `trg_project_sources_updated_at`, `trg_projects_updated_at`, `trg_requirement_briefs_updated_at`, `trg_requirements_updated_at`.
-- **Invariant / Security Triggers (`5`):**
+- **Invariant / Security Triggers (`6`):**
   - `checklist_tasks.trg_checklist_tasks_require_approved` (`BEFORE INSERT OR UPDATE OF requirement_id, project_id, owner_id`) -> `enforce_checklist_requirement_approved()`
   - `clarification_questions.trg_clarification_questions_associations` (`BEFORE INSERT OR UPDATE`) -> `enforce_clarification_question_associations()`
   - `clarification_responses.trg_clarification_responses_lifecycle` (`BEFORE INSERT OR UPDATE`) -> `enforce_clarification_response_lifecycle()`
+  - `requirement_briefs.trg_requirement_briefs_finalized_immutable` (`BEFORE UPDATE`) -> `enforce_finalized_brief_immutability()` (`000010`, `P4.8.1`)
   - `requirement_evidence.trg_requirement_evidence_provenance` (`BEFORE INSERT OR UPDATE`) -> `enforce_requirement_evidence_provenance()`
   - `requirements.trg_requirements_lifecycle_invariants` (`BEFORE INSERT OR UPDATE`) -> `enforce_requirement_lifecycle_invariants()`
 
@@ -355,3 +357,24 @@ All database observations were gathered read-only against `ubgompdlvsubvhatafao`
 ### 10.4 Deviations from Initial Design Review (`migration-000009-review.md`) & Remaining Pending Work
 - **Implementation Deviations (Improvements Applied Prior to Push):** Used exact filename `20261207000009_project_source_write_rpcs.sql`; qualified `pg_catalog.count`, `pg_catalog.sum`, and `pg_catalog.jsonb_build_object` under `SET search_path = ''`; added `owner_id = v_user_id` to `update_project_source`'s duplicate check and `UPDATE ... WHERE`; upgraded single-arg `pg_catalog.btrim(text)` to canonical 25-char `pg_catalog.btrim(..., c_trim_chars)` matching JS `.trim()`.
 - **Remaining Pending Work:** Add `create_project_source` / `update_project_source` types to [`src/types/database.ts`](../../src/types/database.ts), replace the `501` placeholders on `POST`/`PATCH /api/projects/[projectId]/sources` (following Conditions 2–3 in [`docs/implementation/migration-000009-independent-review.md`](../implementation/migration-000009-independent-review.md)), update unit/route tests in [`tests/unit/project-service.test.ts`](../../tests/unit/project-service.test.ts), and apply follow-up direct-RPC hardening to `claim_analysis_run()` (`000008`) in a separate future migration prior to/with `P4.4`.
+
+---
+
+## 11. Migration `000010` Deployment & Live Verification Log (`P4.8.1`, `2026-12-07`)
+
+- **Command Executed:** `npx supabase db push --remote=ubgompdlvsubvhatafao --yes` (preceded by `--dry-run` confirming `20261207000010_enforce_finalized_brief_immutability.sql` was the sole pending migration).
+- **Catalog State Confirmed Live:**
+  - `supabase_migrations.schema_migrations` records `20261207000010` (`enforce_finalized_brief_immutability`).
+  - `public.requirement_briefs` retains `relrowsecurity = true`, `relacl = {postgres=arwdDxtm/postgres, authenticated=r/postgres}`, and two triggers (`trg_requirement_briefs_finalized_immutable` calling `enforce_finalized_brief_immutability()` with `acl = {postgres=X/postgres}`, plus `trg_requirement_briefs_updated_at`).
+  - `public.update_requirement_brief_section(uuid, text, text, text, text)` preserves `prosecdef = true`, `search_path=""`, and `acl = {postgres=X/postgres, authenticated=X/postgres}`.
+- **Rolled-Back Live Transactional Verification (`10/10` Checks Passed, `0` Leftover Rows):** Executed inside `BEGIN; ... ROLLBACK;` on `ubgompdlvsubvhatafao` switching `SET LOCAL ROLE authenticated` with `request.jwt.claims`:
+  1. Owner creates `v1` (`draft`) via `create_requirement_brief_version`.
+  2. Owner edits `draft` title/content via `update_requirement_brief_section`.
+  3. Owner transitions `draft -> ready_for_review` and edits content in `ready_for_review` via `update_requirement_brief_section`.
+  4. Cross-user `authenticated` invocation of `update_requirement_brief_section` raises `[NOT_FOUND]`.
+  5. Owner transitions `ready_for_review -> finalized`.
+  6. Direct `authenticated` RPC edit of title/content on `finalized` brief fails with `[CONFLICT]`.
+  7. Direct `authenticated` RPC status revert (`finalized -> draft`) fails with `[CONFLICT]`.
+  8. Direct `authenticated` `UPDATE public.requirement_briefs` fails with SQLSTATE `42501`.
+  9. Post-finalization `create_requirement_brief_version` creates `v2` (`version = 2`) while preserving `v1` (`status = 'finalized'`, original edited content) intact.
+  10. Direct `postgres` `UPDATE public.requirement_briefs` on finalized `v1` is rejected by `trg_requirement_briefs_finalized_immutable` with `[CONFLICT]`. Post-rollback verification confirmed `0` leftover temporary users.
