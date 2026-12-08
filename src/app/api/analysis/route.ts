@@ -1,30 +1,57 @@
-import { handleRouteError, parseAndValidateBody } from "@/lib/api/handler";
+import {
+  handleRouteError,
+  parseAndValidateBody,
+  parseRequiredIdempotencyKeyHeader,
+  resolveRequestId,
+} from "@/lib/api/handler";
 import { apiSuccess } from "@/lib/api/response";
 import { requireAuthenticatedUser } from "@/lib/auth/session";
-import { runAnalysisRequestSchema } from "@/lib/validation";
-import { requirementExtractionService } from "@/services";
+import { runAnalysisPayloadSchema } from "@/lib/validation";
+import {
+  analysisOrchestrationService,
+  createServiceContext,
+} from "@/services";
+
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
+    const idempotencyResult = parseRequiredIdempotencyKeyHeader(
+      request,
+      requestId,
+    );
+    if (!idempotencyResult.ok) return idempotencyResult.response;
+
     const bodyResult = await parseAndValidateBody(
       request,
-      runAnalysisRequestSchema,
+      runAnalysisPayloadSchema,
+      requestId,
     );
     if (!bodyResult.ok) return bodyResult.response;
 
-    const auth = await requireAuthenticatedUser();
+    const auth = await requireAuthenticatedUser(requestId);
     if (!auth.ok) return auth.response;
 
-    const analysis = await requirementExtractionService.extract({
-      projectId: bodyResult.data.projectId,
-      projectName: "Project Analysis",
-      sourceLabel: bodyResult.data.sourceLabel,
-      sourceType: bodyResult.data.sourceType,
-      sourceText: bodyResult.data.sourceText,
-    });
+    const executionResult =
+      await analysisOrchestrationService.executeAnalysis(
+        createServiceContext(auth, requestId),
+        {
+          idempotencyKey: idempotencyResult.idempotencyKey,
+          payload: bodyResult.data,
+        },
+      );
 
-    return apiSuccess({ analysis, triggeredBy: auth.user.id });
+    return apiSuccess(
+      executionResult.data,
+      executionResult.status,
+      requestId,
+      {
+        replayed: executionResult.replayed,
+      },
+    );
   } catch (error) {
-    return handleRouteError(error);
+    return handleRouteError(error, requestId);
   }
 }

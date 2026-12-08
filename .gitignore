@@ -47,3 +47,6 @@ pnpm-debug.log*
 # OS files
 .DS_Store
 Thumbs.db
+
+# Supabase CLI local temporary state
+supabase/.temp/

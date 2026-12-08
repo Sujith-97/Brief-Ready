@@ -1,4 +1,5 @@
 export * from "./common";
+export * from "./source-normalization";
 export * from "./project";
 export * from "./requirement";
 export * from "./clarification";

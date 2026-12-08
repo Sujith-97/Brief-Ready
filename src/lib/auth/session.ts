@@ -4,18 +4,22 @@ import type { User } from "@supabase/supabase-js";
 import type { NextResponse } from "next/server";
 import {
   apiConfigurationError,
-  apiForbidden,
+  apiNotFound,
   apiUnauthorized,
 } from "@/lib/api/response";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  createSupabaseServerClient,
+  type AppSupabaseClient,
+} from "@/lib/supabase/server";
 import type { ApiErrorResponse } from "@/types";
 
 export interface AuthenticatedContext {
   user: User;
+  supabase: AppSupabaseClient;
 }
 
 export async function getAuthenticatedUser(): Promise<
-  | { status: "authenticated"; user: User }
+  | { status: "authenticated"; user: User; supabase: AppSupabaseClient }
   | { status: "unauthenticated" }
   | { status: "unconfigured" }
 > {
@@ -29,11 +33,11 @@ export async function getAuthenticatedUser(): Promise<
     return { status: "unauthenticated" };
   }
 
-  return { status: "authenticated", user: data.user };
+  return { status: "authenticated", user: data.user, supabase };
 }
 
-export async function requireAuthenticatedUser(): Promise<
-  | { ok: true; user: User }
+export async function requireAuthenticatedUser(requestId?: string): Promise<
+  | { ok: true; user: User; supabase: AppSupabaseClient }
   | { ok: false; response: NextResponse<ApiErrorResponse> }
 > {
   const authResult = await getAuthenticatedUser();
@@ -49,6 +53,7 @@ export async function requireAuthenticatedUser(): Promise<
             "NEXT_PUBLIC_SUPABASE_ANON_KEY",
           ],
         },
+        requestId,
       ),
     };
   }
@@ -58,28 +63,33 @@ export async function requireAuthenticatedUser(): Promise<
       ok: false,
       response: apiUnauthorized(
         "Sign in with Supabase Auth before accessing BriefReady APIs.",
+        requestId,
       ),
     };
   }
 
-  return { ok: true, user: authResult.user };
+  return {
+    ok: true,
+    user: authResult.user,
+    supabase: authResult.supabase,
+  };
 }
 
 /**
  * Ownership-checking convention for server handlers and services.
  * Database RLS enforces owner_id = auth.uid(), and application logic double-checks
  * ownerId before mutations or cross-entity operations.
+ * Per M1.1 contract design, nonexistent and unowned resources both return 404 NOT_FOUND.
  */
 export function assertResourceOwnership(
-  resourceOwnerId: string,
+  resourceOwnerId: string | null | undefined,
   authenticatedUserId: string,
+  requestId?: string,
 ): { ok: true } | { ok: false; response: NextResponse<ApiErrorResponse> } {
-  if (resourceOwnerId !== authenticatedUserId) {
+  if (!resourceOwnerId || resourceOwnerId !== authenticatedUserId) {
     return {
       ok: false,
-      response: apiForbidden(
-        "This project resource belongs to a different owner.",
-      ),
+      response: apiNotFound("Requested resource was not found.", requestId),
     };
   }
 

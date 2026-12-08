@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { AlertCircle, FolderPlus } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { AlertCircle, ArrowRight, FolderPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -17,11 +19,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { createProjectInputSchema } from "@/lib/validation";
 
 export function ProjectForm() {
+  const router = useRouter();
   const [name, setName] = React.useState("");
   const [clientName, setClientName] = React.useState("");
   const [summary, setSummary] = React.useState("");
   const [rawInputText, setRawInputText] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
+  const [createdProjectId, setCreatedProjectId] = React.useState<string | null>(
+    null,
+  );
   const [feedback, setFeedback] = React.useState<{
     type: "error" | "info";
     message: string;
@@ -30,6 +36,7 @@ export function ProjectForm() {
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setFeedback(null);
+    setCreatedProjectId(null);
 
     const parsed = createProjectInputSchema.safeParse({
       name,
@@ -55,6 +62,7 @@ export function ProjectForm() {
       });
       const payload = (await response.json()) as {
         ok: boolean;
+        data?: { project?: { id: string; name: string } };
         error?: {
           code?: string;
           message?: string;
@@ -62,7 +70,7 @@ export function ProjectForm() {
         };
       };
 
-      if (!response.ok || !payload.ok) {
+      if (!response.ok || !payload.ok || !payload.data?.project) {
         const specificIssue = payload.error?.details?.issues?.[0]?.message;
         setFeedback({
           type: response.status === 501 ? "info" : "error",
@@ -74,10 +82,14 @@ export function ProjectForm() {
         return;
       }
 
+      const projectId = payload.data.project.id;
+      setCreatedProjectId(projectId);
       setFeedback({
         type: "info",
         message: "Project created.",
       });
+      router.push(`/projects/${projectId}`);
+      router.refresh();
     } catch {
       setFeedback({
         type: "error",
@@ -154,7 +166,18 @@ export function ProjectForm() {
               }`}
             >
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{feedback.message}</span>
+              <div className="flex flex-wrap items-center gap-3">
+                <span>{feedback.message}</span>
+                {createdProjectId ? (
+                  <Link
+                    href={`/projects/${createdProjectId}`}
+                    className="inline-flex items-center gap-1 font-medium underline underline-offset-2"
+                  >
+                    <span>Open Project Workspace</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </CardContent>

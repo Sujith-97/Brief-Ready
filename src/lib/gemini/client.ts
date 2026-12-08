@@ -2,6 +2,7 @@ import "server-only";
 
 import { GoogleGenAI } from "@google/genai";
 import { getServerEnv } from "@/lib/env.server";
+import { GeminiConfigurationError } from "./errors";
 
 export interface GeminiClientHandle {
   client: GoogleGenAI;
@@ -28,9 +29,7 @@ export function createGeminiClient(): GeminiClientHandle | null {
 export function requireGeminiClient(): GeminiClientHandle {
   const handle = createGeminiClient();
   if (!handle) {
-    throw new Error(
-      "GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in .env.local on the server.",
-    );
+    throw new GeminiConfigurationError();
   }
   return handle;
 }

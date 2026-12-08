@@ -1,11 +1,24 @@
 import "server-only";
 
-import { buildClassificationPrompt } from "@/prompts";
-import type { AiExtractedRequirement } from "@/types";
 import {
-  NotImplementedServiceError,
-  type RequirementClassificationService,
-} from "../types";
+  AI_CLASSIFICATION_STAGE_JSON_SCHEMA,
+  aiClassificationStageOutputSchema,
+  sanitizeCandidatesForClassification,
+  validateAndNormalizeStageBClassification,
+  type AnalysisSourceInput,
+} from "@/lib/ai/analyze-requirements";
+import { generateStructuredOutput } from "@/lib/gemini/structured-output";
+import { buildClassificationPromptParts } from "@/prompts";
+import type { AiExtractedRequirement } from "@/types";
+import type { RequirementClassificationService } from "../types";
+
+export interface ClassifyRequirementsStageOptions {
+  projectSummary?: string | null;
+  sources?: AnalysisSourceInput[];
+  generateStructured?: typeof generateStructuredOutput;
+  model?: string;
+  signal?: AbortSignal;
+}
 
 export class GeminiClassificationService
   implements RequirementClassificationService
@@ -13,19 +26,34 @@ export class GeminiClassificationService
   async classifyAndScoreFactors(
     projectName: string,
     candidates: AiExtractedRequirement[],
+    options: ClassifyRequirementsStageOptions = {},
   ): Promise<AiExtractedRequirement[]> {
-    const _prompt = buildClassificationPrompt({
+    const runStructured = options.generateStructured ?? generateStructuredOutput;
+    const sanitizedCandidates = sanitizeCandidatesForClassification(candidates);
+    const prompt = buildClassificationPromptParts({
       projectName,
-      candidateCount: candidates.length,
-      serializedCandidates: JSON.stringify(candidates),
+      projectSummary: options.projectSummary ?? null,
+      candidateCount: sanitizedCandidates.length,
+      serializedCandidates: JSON.stringify(sanitizedCandidates),
+      ...(options.sources ? { sources: options.sources } : {}),
     });
-    void _prompt;
 
-    throw new NotImplementedServiceError(
-      "Gemini requirement classification",
-      "ai-classification",
-      "Classify candidates as confirmed vs unclear and return the four importance factor ratings.",
-    );
+    const rawOutput = await runStructured({
+      systemInstruction: prompt.systemInstruction,
+      userPrompt: prompt.userPrompt,
+      responseJsonSchema: AI_CLASSIFICATION_STAGE_JSON_SCHEMA,
+      schema: aiClassificationStageOutputSchema,
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.signal ? { abortSignal: options.signal } : {}),
+    });
+
+    const parsed = aiClassificationStageOutputSchema.parse(rawOutput);
+    const normalized = validateAndNormalizeStageBClassification(parsed);
+
+    return [
+      ...normalized.confirmedRequirements,
+      ...normalized.unclearRequirements,
+    ];
   }
 }
 

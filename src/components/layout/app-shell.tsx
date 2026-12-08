@@ -2,12 +2,13 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   FileCheck2,
   FolderKanban,
   LayoutDashboard,
   LogIn,
+  LogOut,
   Menu,
   MessageCircleQuestion,
   PlusCircle,
@@ -15,6 +16,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,11 +50,58 @@ export function AppShell({
   isSupabaseConfigured = false,
 }: AppShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+  const [signedInEmail, setSignedInEmail] = React.useState<string | null>(null);
+  const [signingOut, setSigningOut] = React.useState(false);
 
   React.useEffect(() => {
     setMobileMenuOpen(false);
   }, [pathname]);
+
+  React.useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setSignedInEmail(null);
+      return;
+    }
+
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) return;
+
+    let active = true;
+    void supabase.auth.getUser().then(({ data }) => {
+      if (active) {
+        setSignedInEmail(data.user?.email ?? null);
+      }
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) {
+        setSignedInEmail(session?.user?.email ?? null);
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [isSupabaseConfigured]);
+
+  const handleSignOut = async () => {
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase || signingOut) return;
+    setSigningOut(true);
+    try {
+      await supabase.auth.signOut();
+      setSignedInEmail(null);
+      router.push("/login");
+      router.refresh();
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col lg:flex-row">
@@ -70,7 +119,7 @@ export function AppShell({
 
           <div className="flex items-center gap-2">
             <Badge variant="secondary" className="text-[11px]">
-              Foundation
+              MVP
             </Badge>
             <Button
               type="button"
@@ -133,29 +182,51 @@ export function AppShell({
             <p className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Account
             </p>
-            <ul className="space-y-1">
-              {AUTH_NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isActive = pathname === item.href;
+            {signedInEmail ? (
+              <div className="space-y-2 px-3 py-1">
+                <p
+                  className="text-xs font-medium text-foreground truncate"
+                  title={signedInEmail}
+                >
+                  {signedInEmail}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-full justify-start"
+                  disabled={signingOut}
+                  onClick={() => void handleSignOut()}
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>{signingOut ? "Signing out..." : "Sign Out"}</span>
+                </Button>
+              </div>
+            ) : (
+              <ul className="space-y-1">
+                {AUTH_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = pathname === item.href;
 
-                return (
-                  <li key={item.href}>
-                    <Link
-                      href={item.href}
-                      className={cn(
-                        "flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                        isActive
-                          ? "bg-accent text-accent-foreground"
-                          : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-                      )}
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span>{item.label}</span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={item.href}
+                        className={cn(
+                          "flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                          isActive
+                            ? "bg-accent text-accent-foreground"
+                            : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+                        )}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         </nav>
 

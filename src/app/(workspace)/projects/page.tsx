@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { FolderKanban, PlusCircle } from "lucide-react";
-import { EmptyState } from "@/components/layout/empty-state";
+import { PlusCircle } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
+import { ProjectsListClient } from "@/components/projects/projects-list-client";
 import { Button } from "@/components/ui/button";
 
 export default function ProjectsPage() {
@@ -20,23 +20,7 @@ export default function ProjectsPage() {
         }
       />
 
-      <EmptyState
-        icon={FolderKanban}
-        title="No projects available"
-        description="Projects created via Supabase persistence will list here. You can start a new project or preview the dynamic project workspace route."
-        action={
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <Button asChild>
-              <Link href="/projects/new">Create New Project</Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link href="/projects/00000000-0000-0000-0000-000000000000">
-                Open Workspace Shell
-              </Link>
-            </Button>
-          </div>
-        }
-      />
+      <ProjectsListClient />
     </div>
   );
 }

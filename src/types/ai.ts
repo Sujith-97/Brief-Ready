@@ -12,6 +12,7 @@ export interface AiSourceEvidence {
   excerpt: string;
   locationHint: string | null;
   confidenceNote: string | null;
+  sourceTempKey?: string;
 }
 
 /**

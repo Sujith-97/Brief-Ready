@@ -3,6 +3,20 @@ import type { ApiErrorCode } from "./enums";
 export interface ApiResponseMeta {
   requestId?: string;
   timestamp: string;
+  replayed?: boolean;
+}
+
+export interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  pagination: PaginationMeta;
 }
 
 export interface ApiSuccessResponse<T> {
