@@ -45,6 +45,7 @@ export interface ReadinessPanelProps {
   report?: ReadinessReportResult | null;
   assessment?: ReadinessAssessment | null;
   projectStatus?: ProjectStatus;
+  compact?: boolean;
   loading?: boolean;
   recalculating?: boolean;
   transitioningProjectStatus?: boolean;
@@ -170,6 +171,7 @@ export function ReadinessPanel({
   report,
   assessment: legacyAssessment,
   projectStatus,
+  compact = false,
   loading = false,
   recalculating = false,
   transitioningProjectStatus = false,
@@ -468,7 +470,7 @@ export function ReadinessPanel({
               />
             </div>
 
-            {explainable ? (
+            {explainable && !compact ? (
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-1">
                 {explainable.scoreBreakdown.components.map((component) => (
                   <div
@@ -492,7 +494,49 @@ export function ReadinessPanel({
         </CardHeader>
 
         <CardContent className="space-y-5">
-          {explainable ? (
+          {compact ? (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2 rounded-md border border-border bg-secondary/30 p-2.5">
+                <div>
+                  <p className="text-muted-foreground">Approved Reqs</p>
+                  <p className="font-mono font-semibold">
+                    {activeAssessment.metrics.approvedRequirements}/
+                    {activeAssessment.metrics.totalRequirements}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Open Blockers</p>
+                  <p className="font-mono font-semibold text-red-700">
+                    {blockers.length}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Warnings</p>
+                  <p className="font-mono font-semibold text-amber-700">
+                    {warnings.length}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Tasks</p>
+                  <p className="font-mono font-semibold">
+                    {activeAssessment.metrics.checklistTaskCount}
+                  </p>
+                </div>
+              </div>
+              {onNavigateTab ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-full justify-between"
+                  onClick={() => onNavigateTab("readiness")}
+                >
+                  <span>Inspect Full Readiness Breakdown</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+              ) : null}
+            </div>
+          ) : explainable ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {/* A. Requirement Approval */}
               <div className="rounded-md border border-border p-3 space-y-2 text-xs">
@@ -813,7 +857,7 @@ export function ReadinessPanel({
             </div>
           )}
 
-          {explainable && explainable.nextSteps.length > 0 ? (
+          {!compact && explainable && explainable.nextSteps.length > 0 ? (
             <div className="space-y-2">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Recommended Next Actions ({explainable.nextSteps.length})
@@ -865,29 +909,33 @@ export function ReadinessPanel({
             </div>
           ) : null}
 
-          <ReasonListSection
-            title="Blocking Issues"
-            emptyText="No hard readiness blockers active."
-            reasons={blockers}
-            tone="blocker"
-            onNavigateTab={onNavigateTab}
-          />
+          {!compact ? (
+            <>
+              <ReasonListSection
+                title="Blocking Issues"
+                emptyText="No hard readiness blockers active."
+                reasons={blockers}
+                tone="blocker"
+                onNavigateTab={onNavigateTab}
+              />
 
-          <ReasonListSection
-            title="Warnings & Execution Notes"
-            emptyText="No warnings or pending execution notes."
-            reasons={warnings}
-            tone="warning"
-            onNavigateTab={onNavigateTab}
-          />
+              <ReasonListSection
+                title="Warnings & Execution Notes"
+                emptyText="No warnings or pending execution notes."
+                reasons={warnings}
+                tone="warning"
+                onNavigateTab={onNavigateTab}
+              />
 
-          <ReasonListSection
-            title="Passing Readiness Checks"
-            emptyText="No readiness dimensions passing yet."
-            reasons={passingChecks}
-            tone="pass"
-            onNavigateTab={onNavigateTab}
-          />
+              <ReasonListSection
+                title="Passing Readiness Checks"
+                emptyText="No readiness dimensions passing yet."
+                reasons={passingChecks}
+                tone="pass"
+                onNavigateTab={onNavigateTab}
+              />
+            </>
+          ) : null}
         </CardContent>
       </Card>
     </div>

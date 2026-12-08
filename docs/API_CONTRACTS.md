@@ -41,10 +41,13 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 - `UNAUTHORIZED` (`401`) — Missing or expired Supabase Auth session.
 - `FORBIDDEN` (`403`) — Insufficient database privilege / RLS policy denial (`42501`).
 - `NOT_FOUND` (`404`) — Resource does not exist or is not owned by the authenticated user.
-- `CONFLICT` (`409`) — Lifecycle conflict (e.g., archived project mutation), unique violation, or foreign-key conflict.
-- `UNPROCESSABLE_ENTITY` (`422`) — Domain invariant violation (e.g., invalid status transition, source limits exceeded, creating checklist task from unapproved requirement).
-- `NOT_IMPLEMENTED` (`501`) — Starter stub or capability blocked on reviewed DB migration.
-- `CONFIGURATION_ERROR` (`503`) — Required server/Supabase environment variables missing.
+- `CONFLICT` (`409`) — Lifecycle conflict (e.g., archived project mutation, finalized brief edit, source immutability after analysis), unique violation, or foreign-key conflict.
+- `PAYLOAD_TOO_LARGE` (`413`) — Request body exceeds the `256 KiB` API route ceiling.
+- `UNPROCESSABLE_ENTITY` (`422`) — Domain invariant violation (e.g., invalid status transition, promoting an unready project to `ready`, source limits exceeded, creating checklist task from unapproved requirement).
+- `NOT_IMPLEMENTED` (`501`) — Legacy stub marker (no active endpoints return `501`).
+- `UPSTREAM_ERROR` / `AI_INVALID_OUTPUT` / `GROUNDING_ERROR` (`502`) — Upstream AI provider failure, invalid structured JSON/schema output, or deterministic evidence-grounding failure.
+- `CONFIGURATION_ERROR` / `SERVICE_UNAVAILABLE` (`503`) — Required server/Supabase environment variables missing or temporary upstream/database outage (`PGRST002`, network error).
+- `GATEWAY_TIMEOUT` (`504`) — Upstream Gemini call or server-side analysis execution exceeded deadline.
 - `INTERNAL_ERROR` (`500`) — Unexpected unhandled exception.
 
 ---
@@ -54,7 +57,7 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | Endpoint | Methods | Validation Schema(s) | Current Status |
 | :--- | :--- | :--- | :--- |
 | `/api/projects` | `GET`, `POST` | `projectQuerySchema`, `createProjectInputSchema` | Implemented (`P4.2`: paginated/filtered list without source text; project create) |
-| `/api/projects/[projectId]` | `GET`, `PATCH` | `uuidSchema`, `updateProjectInputSchema` | Implemented (`P4.2`: detail + saved `project_sources` hydration; metadata update & archive-only lifecycle) |
+| `/api/projects/[projectId]` | `GET`, `PATCH` | `uuidSchema`, `updateProjectInputSchema` | Implemented (`P4.2`, `P4.10`: detail + saved `project_sources` hydration; metadata update, readiness-gated `ready <-> in_review`, and `archived` transition) |
 | `/api/projects/[projectId]/sources` | `GET`, `POST`, `PATCH` | `uuidSchema`, `createProjectSourceInputSchema`, `updateProjectSourceInputSchema` | Implemented (`P4.2.7`: `GET` RLS `SELECT`; `POST` via `create_project_source` RPC returning `201` or `200` `meta.replayed: true`; `PATCH` via project-scoped `update_project_source` RPC) |
 | `/api/analysis` | `POST` | `runAnalysisPayloadSchema`, `idempotencyKeySchema` | Implemented (`P4.3` + Combined `P4.4 + P4.5`: SSR `claim_analysis_run`, snapshot `source_text`, serialized `renew_analysis_run_lease` heartbeat, `analyzeRequirements()`, atomic `complete_analysis_run_persistence`, `D01` completed replay hydration) |
 | `/api/requirements` | `GET`, `PATCH` | `uuidSchema`, `requirementPatchActionSchema` (`review` \| `edit_details`) | Implemented (`P4.6`: SSR project-scoped `GET` with hydrated evidence/clarifications & missing info; discriminated `PATCH` via `review_requirement_approval` & `update_requirement_details`, `approved -> pending` material-edit reset, archived/superseded `409` guards) |
@@ -62,6 +65,32 @@ All API endpoints under `src/app/api/` return a uniform JSON envelope constructe
 | `/api/brief` | `GET`, `POST`, `PATCH` | `uuidSchema`, `generateBriefInputSchema`, `updateBriefSectionInputSchema` | Implemented (`P4.8`: SSR project-scoped `GET` with version history & scope-freshness status; deterministic `POST` via `create_requirement_brief_version` strictly filtered to approved requirements & accepted clarifications with explicit `confirmRegenerate` guard; `PATCH` via `update_requirement_brief_section` + `finalized` immutability) |
 | `/api/tasks` | `GET`, `POST`, `PATCH`, `DELETE` | `uuidSchema`, `checklistPostActionSchema`, `createChecklistTaskInputSchema`, `generateChecklistTasksInputSchema`, `updateChecklistTaskInputSchema`, `deleteChecklistTaskInputSchema` | Implemented (`P4.9`: SSR project-scoped `GET` hydrated with requirement code/title/approval status; deterministic batch `POST` via `generate_checklist_tasks_from_approved` (`201`/`200` `meta.replayed`) + manual task creation strictly linked to approved requirements; `PATCH` status/content/assignee/dueDate updates; `DELETE` task removal) |
 | `/api/readiness` | `GET`, `POST` | `uuidSchema`, `readinessRequestSchema` | Implemented (`P4.10`: non-mutating 5-dimension `GET` with snapshot staleness detection; `POST` persists via `record_readiness_assessment` & syncs `projects.readiness_score`; `PATCH /api/projects/[projectId]` validates transitions to `ready` against live readiness) |
+
+---
+
+## Project Workspace Contracts (`/api/projects`, `/api/projects/[projectId]`)
+
+All requests require an authenticated Supabase SSR session (`401 UNAUTHORIZED` otherwise). User lookups are scoped strictly by `auth.uid()`, returning `404 NOT_FOUND` for non-existent or cross-user project IDs.
+
+### `GET /api/projects`
+
+- **Query Parameters (`projectQuerySchema`):** `projectId?`, `status?` (`draft | analyzing | awaiting_clarification | in_review | ready | archived`), `page?`, `pageSize?`.
+- **Response (`200 OK`):** `{ ok: true, data: { projects: ProjectSummary[], pagination }, meta: { requestId, timestamp } }` (excludes raw source text payloads for fast workspace listing).
+
+### `POST /api/projects`
+
+- **Request Body (`createProjectInputSchema`):** `{ name, clientName?, summary?, rawInputText? }` (`name` required).
+- **Response (`201 Created`):** `{ ok: true, data: { project: Project }, meta: { requestId, timestamp } }` (always initialized in `draft` lifecycle status; server-bound `owner_id`).
+
+### `GET /api/projects/[projectId]`
+
+- **Response (`200 OK`):** `{ ok: true, data: { project: Project, sources: ProjectSource[] }, meta: { requestId, timestamp } }`, or `404 NOT_FOUND` if missing/unowned.
+
+### `PATCH /api/projects/[projectId]`
+
+- **Request Body (`updateProjectInputSchema`):** Partial update of metadata (`name?`, `clientName?`, `summary?`, `rawInputText?`) and/or lifecycle `status?` (`archived` lock, readiness-validated `ready` promotion returning `422 UNPROCESSABLE_ENTITY` if blockers remain or `409 CONFLICT` if `analyzing` / `archived`, or `ready -> in_review` reopen).
+- **Note:** `DELETE /api/projects/[projectId]` is intentionally absent under BriefReady's archive-only retention policy.
+- **Response (`200 OK`):** `{ ok: true, data: { project: Project }, meta: { requestId, timestamp } }`.
 
 ---
 

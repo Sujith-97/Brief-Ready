@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AlertCircle, FileCheck2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,6 +23,7 @@ export interface AuthFormProps {
 }
 
 export function AuthForm({ mode, isSupabaseConfigured }: AuthFormProps) {
+  const router = useRouter();
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [loading, setLoading] = React.useState(false);
@@ -56,12 +58,22 @@ export function AuthForm({ mode, isSupabaseConfigured }: AuthFormProps) {
         return;
       }
 
+      const hasActiveSession =
+        isLogin || Boolean("session" in result.data && result.data.session);
+
       setMessage({
         type: "success",
         text: isLogin
-          ? "Signed in with Supabase Auth."
-          : "Account created. Check your email if confirmation is enabled.",
+          ? "Signed in with Supabase Auth. Redirecting to Projects..."
+          : hasActiveSession
+            ? "Account created and signed in. Redirecting to Projects..."
+            : "Account created. Check your email if confirmation is enabled.",
       });
+
+      if (hasActiveSession) {
+        router.push("/projects");
+        router.refresh();
+      }
     } finally {
       setLoading(false);
     }

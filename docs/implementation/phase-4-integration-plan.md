@@ -1,6 +1,6 @@
 # BriefReady — Phase 4 Backend Integration Plan
 
-- **Audit Date:** 2026-12-07
+- **Audit Date:** 2026-12-07 (Phase 4 Completion & `P4.11` Live Verification Update: `2026-12-08`)
 - **Branch:** `sujith/ai-requirement-intelligence`
 - **Baseline Commit:** `1adf6c7df361066834a256d3d8503387965c90d4` (`1adf6c7`)
 - **Target Database:** Supabase Cloud Development (`ubgompdlvsubvhatafao`, `ap-northeast-2`, PostgreSQL `17.12.0.002`)
@@ -8,9 +8,9 @@
 
 ---
 
-## 1. Executive Summary & Current Implementation Baseline
+## 1. Executive Summary & Implementation Completion Status
 
-BriefReady has completed its AI requirement-intelligence pipeline, shared TypeScript and Zod domain contracts, PostgreSQL schema/security hardening (migrations `000001`–`000008`), and live behavioral security verification against `ubgompdlvsubvhatafao`. However, the runtime bridge between the Next.js App Router layer (`src/app/api/*`, `src/services/*`) and Supabase PostgreSQL remains unimplemented.
+BriefReady has **completed all Phase 4 milestones (`P4.1`–`P4.11`)**. All `8` API route groups (`src/app/api/*`), `9` domain/AI service modules (`src/services/*`), deterministic scoring (`importance.ts`, `readiness.ts`, `brief-freshness.ts`), SQL migrations `000001`–`000011`, and the full end-to-end developer UI (`W1`–`W10`) are implemented and verified against Supabase Cloud (`ubgompdlvsubvhatafao`) and live Google Gemini (`gemini-2.5-flash`).
 
 ### Verified Workspace Architecture
 
@@ -814,9 +814,9 @@ flowchart LR
 
 ---
 
-## 9. Unresolved Decisions
+## 9. Historical Architecture Decisions (Resolved in `P4.1`–`P4.11`)
 
-The following architectural, database, contract, operational, and testing questions were identified during this read-only audit and **must be decided explicitly before or at the start of the corresponding milestone** rather than silently assumed.
+The following architectural, database, contract, operational, and testing questions were identified during the initial `2026-12-07` pre-implementation audit and have now been resolved across `P4.1`–`P4.11` (Option A completed-run hydration on `POST /api/analysis`, discriminated `PATCH /api/requirements` and `POST`/`PATCH /api/clarifications`, non-mutating `GET /api/readiness` vs persistent `POST /api/readiness`, explicit developer `ready` lifecycle transition validation, archive-only project policy, migrations `000009`–`000011`, and full live Playwright `W1`–`W10` end-to-end verification in [`tests/e2e/mvp-workflow.spec.ts`](../../tests/e2e/mvp-workflow.spec.ts)):
 
 ### A. Architecture & Execution Flow Decisions
 

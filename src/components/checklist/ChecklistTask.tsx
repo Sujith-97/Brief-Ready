@@ -118,10 +118,10 @@ export function ChecklistTask({
   ]);
 
   const reqCode =
-    originatingRequirement?.code ?? task.requirementCode ?? task.requirementId.slice(0, 8);
-  const reqTitle = originatingRequirement?.title ?? task.requirementTitle;
+    task.requirementCode ?? originatingRequirement?.code ?? task.requirementId.slice(0, 8);
+  const reqTitle = task.requirementTitle ?? originatingRequirement?.title;
   const reqApprovalStatus =
-    originatingRequirement?.approvalStatus ?? task.requirementApprovalStatus;
+    task.requirementApprovalStatus ?? originatingRequirement?.approvalStatus;
   const staleWarning = getOriginatingRequirementWarning(reqApprovalStatus);
   const isGenerated = task.creationMode === "generated";
 

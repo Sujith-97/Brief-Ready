@@ -86,6 +86,7 @@ import {
   createProjectSourceInputSchema,
   normalizeSourceText,
   runAnalysisRequestSchema,
+  selectedSourcesAnalysisRequestSchema,
   updateProjectInputSchema,
   updateProjectSourceInputSchema,
 } from "@/lib/validation";
@@ -107,8 +108,10 @@ import type {
   ProjectSource,
   ProjectStatus,
   ReadinessReportResult,
+  ReanalysisMode,
   Requirement,
   RequirementBrief,
+  SourceType,
 } from "@/types";
 import {
   CHECKLIST_TASK_PRIORITIES,
@@ -196,6 +199,9 @@ export function ProjectWorkspaceShell({
   const [projectLoadFeedback, setProjectLoadFeedback] = React.useState<string | null>(
     null,
   );
+  const [projectAccessNotice, setProjectAccessNotice] = React.useState<
+    string | null
+  >(null);
 
   // Project details edit state
   const [editName, setEditName] = React.useState("");
@@ -372,8 +378,10 @@ export function ProjectWorkspaceShell({
     message: string;
   } | null>(null);
 
-  // Starter analysis trigger state
+  // Analysis trigger state
   const [sourceText, setSourceText] = React.useState("");
+  const [reanalysisMode, setReanalysisMode] =
+    React.useState<ReanalysisMode>("append");
   const [submitting, setSubmitting] = React.useState(false);
   const [analysisFeedback, setAnalysisFeedback] = React.useState<{
     type: "error" | "info";
@@ -634,6 +642,7 @@ export function ProjectWorkspaceShell({
     const loadDetail = async () => {
       setLoadingProject(true);
       setProjectLoadFeedback(null);
+      setProjectAccessNotice(null);
       try {
         const response = await fetch(`/api/projects/${projectId}`, {
           cache: "no-store",
@@ -649,7 +658,15 @@ export function ProjectWorkspaceShell({
         if (!response.ok || !payload.ok || !payload.data) {
           setProject(null);
           setSources([]);
-          if (response.status !== 401 && response.status !== 404 && response.status !== 503) {
+          if (response.status === 401) {
+            setProjectAccessNotice(
+              "Sign in with Supabase Auth to load, edit, or analyze this project workspace.",
+            );
+          } else if (response.status === 404) {
+            setProjectAccessNotice(
+              "Project was not found or belongs to another workspace account.",
+            );
+          } else if (response.status !== 503) {
             setProjectLoadFeedback(
               payload.error?.message ??
                 `Project lookup returned HTTP ${response.status}.`,
@@ -794,6 +811,7 @@ export function ProjectWorkspaceShell({
         type: "info",
         message: "Project archived. Read-only mode active.",
       });
+      void loadReadiness();
     } catch {
       setDetailsFeedback({
         type: "error",
@@ -1021,36 +1039,22 @@ export function ProjectWorkspaceShell({
     }
   };
 
-  const handleRunAnalysis = async () => {
-    if (isArchived) {
-      setAnalysisFeedback({
-        type: "error",
-        message: "Archived projects cannot start new analysis runs.",
-      });
-      return;
-    }
-
-    setAnalysisFeedback(null);
-
-    const parsed = runAnalysisRequestSchema.safeParse({
-      projectId,
-      sourceText,
-      sourceLabel: "Workspace Input",
-      sourceType: "document",
-      reanalysisMode: "append",
-    });
-
-    if (!parsed.success) {
-      setAnalysisFeedback({
-        type: "error",
-        message:
-          parsed.error.issues[0]?.message ??
-          "Provide a valid project ID and at least 20 characters of brief material.",
-      });
-      return;
-    }
-
-    const submissionSignature = JSON.stringify(parsed.data);
+  const executeAnalysisSubmission = async (
+    requestPayload:
+      | {
+          projectId: string;
+          sourceText: string;
+          sourceLabel: string;
+          sourceType: SourceType;
+          reanalysisMode: ReanalysisMode;
+        }
+      | {
+          projectId: string;
+          sourceIds: string[];
+          reanalysisMode: ReanalysisMode;
+        },
+  ) => {
+    const submissionSignature = JSON.stringify(requestPayload);
     if (
       !pendingSubmissionRef.current ||
       pendingSubmissionRef.current.signature !== submissionSignature
@@ -1071,7 +1075,7 @@ export function ProjectWorkspaceShell({
           "Content-Type": "application/json",
           "Idempotency-Key": idempotencyKey,
         },
-        body: JSON.stringify(parsed.data),
+        body: JSON.stringify(requestPayload),
       });
 
       const payload = (await response.json()) as {
@@ -1156,6 +1160,76 @@ export function ProjectWorkspaceShell({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const analyzableSavedSources = React.useMemo(
+    () => sources.filter((source) => source.sourceType !== "clarification"),
+    [sources],
+  );
+
+  const handleRunAnalysis = async () => {
+    if (isArchived || submitting) {
+      if (isArchived) {
+        setAnalysisFeedback({
+          type: "error",
+          message: "Archived projects cannot start new analysis runs.",
+        });
+      }
+      return;
+    }
+
+    setAnalysisFeedback(null);
+
+    const parsed = runAnalysisRequestSchema.safeParse({
+      projectId,
+      sourceText,
+      sourceLabel: "Workspace Input",
+      sourceType: "document",
+      reanalysisMode,
+    });
+
+    if (!parsed.success) {
+      setAnalysisFeedback({
+        type: "error",
+        message:
+          parsed.error.issues[0]?.message ??
+          "Provide a valid project ID and at least 20 characters of brief material.",
+      });
+      return;
+    }
+
+    await executeAnalysisSubmission({
+      projectId: parsed.data.projectId,
+      sourceText: parsed.data.sourceText,
+      sourceLabel: parsed.data.sourceLabel,
+      sourceType: parsed.data.sourceType,
+      reanalysisMode: parsed.data.reanalysisMode,
+    });
+  };
+
+  const handleAnalyzeSavedSources = async () => {
+    if (isArchived || submitting) return;
+
+    setAnalysisFeedback(null);
+    const parsed = selectedSourcesAnalysisRequestSchema.safeParse({
+      projectId,
+      sourceIds: analyzableSavedSources
+        .slice(0, MAX_ANALYSIS_SOURCES)
+        .map((source) => source.id),
+      reanalysisMode,
+    });
+
+    if (!parsed.success) {
+      setAnalysisFeedback({
+        type: "error",
+        message:
+          parsed.error.issues[0]?.message ??
+          "Add at least one saved client instruction source before running multi-source analysis.",
+      });
+      return;
+    }
+
+    await executeAnalysisSubmission(parsed.data);
   };
 
   const handleRequirementDecision = async (
@@ -2401,6 +2475,14 @@ export function ProjectWorkspaceShell({
 
       {activeTab === "overview" ? (
         <div className="space-y-6">
+          {!loadingProject && !project && projectAccessNotice ? (
+            <p
+              role="status"
+              className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+            >
+              {projectAccessNotice}
+            </p>
+          ) : null}
           {project ? (
             <Card>
               <form onSubmit={(e) => void handleSaveProjectDetails(e)}>
@@ -2541,17 +2623,62 @@ export function ProjectWorkspaceShell({
                     {analysisFeedback.message}
                   </p>
                 ) : null}
-                <Button
-                  type="button"
-                  disabled={submitting || isArchived}
-                  onClick={() => void handleRunAnalysis()}
-                >
-                  {submitting ? "Checking..." : "Run Starter Analysis Check"}
-                </Button>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Label htmlFor="analysis-mode" className="text-xs whitespace-nowrap">
+                      Re-analysis Mode
+                    </Label>
+                    <Select
+                      id="analysis-mode"
+                      value={reanalysisMode}
+                      disabled={submitting || isArchived}
+                      onChange={(e) =>
+                        setReanalysisMode(e.target.value as ReanalysisMode)
+                      }
+                      className="h-8 text-xs w-44"
+                    >
+                      <option value="append">Append findings</option>
+                      <option value="supersede_pending">Supersede pending</option>
+                    </Select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {analyzableSavedSources.length > 0 ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={submitting || isArchived}
+                        onClick={() => void handleAnalyzeSavedSources()}
+                      >
+                        {submitting
+                          ? "Analyzing..."
+                          : `Analyze Saved Sources (${analyzableSavedSources.length})`}
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      disabled={submitting || isArchived}
+                      onClick={() => void handleRunAnalysis()}
+                    >
+                      {submitting ? "Analyzing..." : "Run Requirement Analysis"}
+                    </Button>
+                  </div>
+                </div>
               </CardContent>
             </Card>
 
-            <ReadinessPanel assessment={null} />
+            <ReadinessPanel
+              compact
+              report={readinessReport}
+              projectStatus={project?.status}
+              loading={loadingReadiness}
+              recalculating={recalculatingReadiness}
+              error={readinessLoadFeedback}
+              isArchived={isArchived}
+              onRecalculate={handleRecalculateReadiness}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">
@@ -4044,7 +4171,13 @@ export function ProjectWorkspaceShell({
                     size="sm"
                     variant="outline"
                     disabled={loadingTasks}
-                    onClick={() => void loadTasks()}
+                    onClick={() =>
+                      void Promise.all([
+                        loadTasks(),
+                        loadRequirements(),
+                        loadReadiness(),
+                      ])
+                    }
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     <span>{loadingTasks ? "Loading..." : "Refresh"}</span>

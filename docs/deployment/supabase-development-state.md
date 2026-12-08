@@ -16,7 +16,7 @@ This document separates verified live catalog evidence from migration intent and
 - **Verified live database facts:** Directly observed via `supabase projects list`, `supabase migration list --remote`, `supabase db push --remote=ubgompdlvsubvhatafao`, and live SQL queries against PostgreSQL system catalogs (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_index`, `pg_trigger`, `pg_proc`, `pg_policies`, `pg_namespace`, `pg_roles`, `supabase_migrations.schema_migrations`) on `ubgompdlvsubvhatafao`.
 - **Expected migration-defined behavior:** Workflow semantics and PL/pgSQL business invariants encoded inside migrations `000001`–`000011` (with `000001`–`000008` verified live in Phase 3.3.3, `000009` in `P4.2.6`, `000010` in `P4.8.1`, and `000011` in `P4.9`).
 - **Application-level assumptions:** Next.js/TypeScript runtime usage expected across Phase 4 based on `src/types/database.ts`, Zod schemas in `src/lib/validation/`, and service classes in `src/services/`.
-- **Unverified items:** Live end-to-end authenticated Next.js App Router round-trips and Playwright UI journeys against `ubgompdlvsubvhatafao` remain scheduled for `P4.11` (all `8` API route groups and `9` application services are now implemented and verified under unit/mocked-integration suites; `0` SQL migrations were required for `P4.10` because existing `readiness_assessments`, `compute_project_readiness_metrics()`, and `record_readiness_assessment()` already satisfy persistence and RLS invariants).
+- **Unverified items:** Production environment deployment and hosted Auth email confirmation flows remain outside this dev-environment verification (`P4.11` completed local/dev browser E2E verification across live Supabase Cloud `ubgompdlvsubvhatafao` and live Gemini AI on `2026-12-08`; see Section 14).
 
 ---
 
@@ -406,3 +406,20 @@ All database observations were gathered read-only against `ubgompdlvsubvhatafao`
 
 - **Zero Schema Migrations Required:** Reuses `public.readiness_assessments` (`score numeric(5,2)`, `status in ('not_ready', 'needs_clarification', 'partially_ready', 'ready')`, `is_brief_ready boolean`, `metrics jsonb`, `reasons jsonb`, `assessed_at timestamptz`, append-only via `SELECT`-only `authenticated` RLS), `public.compute_project_readiness_metrics(p_project_id)`, and `public.record_readiness_assessment(...)`.
 - **Application-Level Controls Added in `P4.10`:** `SupabaseReadinessService.assessProject()` enforces `409 CONFLICT` on `archived` projects (not checked in SQL `record_readiness_assessment()`), keeps `GET /api/readiness` non-mutating while comparing timestamps and normalized metrics/status/score for snapshot staleness, keeps `projects.status` distinct from `readiness_assessments.status` (no auto-promotion to `'ready'`), and validates explicit `'ready'` transitions on `PATCH /api/projects/[projectId]` against live readiness evaluation.
+
+---
+
+## 14. `P4.11` Full MVP Live Verification & Release Readiness Audit (`2026-12-08`)
+
+- **Migrations & Schema State Confirmed Live (`ubgompdlvsubvhatafao`):**
+  - `npx supabase migration list --remote` confirms all `12` migrations (`20261205000001`–`20261207000011`) applied (`0` pending).
+  - Live catalog audit confirms `13/13` `public` tables have `relrowsecurity = true`, zero grants to `PUBLIC`, `anon`, or `service_role`, and `SELECT`-only `authenticated` privileges on protected workflow tables (`project_sources`, `analysis_runs`, `analysis_run_sources`, `requirements`, `requirement_evidence`, `requirement_briefs`, `readiness_assessments`).
+  - All `24` `public` functions have `search_path=""`, zero `PUBLIC`/`anon`/`service_role` execute grants, and `16` client-callable `SECURITY DEFINER` RPCs for `authenticated`.
+- **Supabase Security & Performance Advisors (`supabase db advisors --remote=ubgompdlvsubvhatafao --level warn`):**
+  - **`0` ERRORs**.
+  - **WARNs:** `authenticated_security_definer_function_executable: 16` (intentional client RPC boundary), `auth_rls_initplan: 27` (non-blocking RLS planner optimization hint on direct `auth.uid()` calls), and `auth_leaked_password_protection: 1` (recommended to enable in Supabase Auth settings for production).
+- **Rolled-Back Live Transactional Invariant Check (`10/10` Passed via `BEGIN; ... ROLLBACK;`):**
+  - Verified `service_role` `42501` lockout, direct protected-table `authenticated` write denial (`42501`), `create_project_source` idempotent replay, `claim_analysis_run` + `renew_analysis_run_lease` + wrong claim token `[CONFLICT]`, analyzed source immutability (`[CONFLICT]`), `complete_analysis_run_persistence`, `update_requirement_details` `approved -> pending` reset, `review_clarification_response_atomic` explicit evidence target, `update_requirement_brief_section` + `finalized` trigger `[CONFLICT]`, `generate_checklist_tasks_from_approved` idempotency, `compute_project_readiness_metrics` excluding `rejected` + `record_readiness_assessment` syncing `projects.readiness_score`, and cross-tenant `[NOT_FOUND]` isolation.
+- **Playwright End-to-End Live Verification (`W1`–`W10`) & Baseline Preservation:**
+  - Executed `npx playwright test` against `next start` backed by live Supabase Cloud (`ubgompdlvsubvhatafao`) and live Google Gemini (`gemini-2.5-flash`), plus failure-injection UI specs (`409` / `502` / `503` / `504`).
+  - Post-E2E remote SQL verification confirmed exact baseline preservation: `remaining_p411_users = 0`, `preserved_b33p33_users = 2` (retaining the `29` isolated Phase 3.3.3 synthetic records), `total_users = 18` (`16` pre-existing `p45live_*` + `2` `b33p33_*`), `total_projects = 10`, and `total_tasks = 0`.
