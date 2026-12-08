@@ -198,6 +198,9 @@ Implemented in `P4.6` under the MVP-First Development Policy ([`src/services/req
 
 ### `PATCH /api/requirements`
 
+- **Importance Scoring (`0–100` scale):** `scopeImpact` (`40%`) + `timeCostImpact` (`25%`) + `dependencyImpact` (`25%`) + `urgency` (`10%`) computed deterministically in [`src/lib/scoring/importance.ts`](../src/lib/scoring/importance.ts) (`Critical` `80–100`, `High` `60–79`, `Medium` `40–59`, `Low` `0–39`).
+- **Response (`200 OK`):** `{ ok: true, data: { requirement: Requirement }, meta: { requestId, timestamp } }` — see actions below.
+
 Supports two `.strict()` actions (omitted `action` defaults to `"review"` for backwards compatibility):
 
 1. **Developer Review Decision (`action: "review"` or omitted):**
@@ -320,7 +323,7 @@ All requests require an authenticated Supabase SSR session (`401 UNAUTHORIZED`) 
 ### `POST /api/readiness`
 
 - **Body (`readinessRequestSchema` `.strict()`):** `{ projectId }`.
-- Rejects `archived` projects (`409 CONFLICT`), computes live 5-dimension readiness, persists an immutable snapshot via `record_readiness_assessment()` (updating `projects.readiness_score`), does **not** auto-promote `in_review` projects to `ready`, and demotes `projects.status` `ready -> in_review` if readiness regressed (`!isBriefReady`). Returns `{ project, assessment, snapshot }` (`200 OK`).
+- Rejects `archived` projects (`409 CONFLICT`), computes live 5-dimension readiness, persists an immutable snapshot and atomically updates `projects.readiness_score` + demotes `projects.status` `ready -> in_review` if readiness regressed (`!isBriefReady`) in a single transaction via `record_readiness_assessment()` (migration `20261208000001`), and never auto-promotes `in_review` projects to `ready`. Returns `{ project, assessment, snapshot }` (`200 OK`).
 
 ### Project Lifecycle Integration (`PATCH /api/projects/[projectId]`)
 

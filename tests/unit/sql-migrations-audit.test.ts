@@ -174,6 +174,9 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
   const checklistGenSql = readMigration(
     "20261207000011_checklist_task_generation.sql",
   );
+  const hardeningAndScaleSql = readMigration(
+    "20261208000001_backend_integrity_and_scale_hardening.sql",
+  );
 
   it("keeps baseline untouched, orders migrations chronologically, and passes balanced SQL lexing", () => {
     expect(migrationFiles).toEqual([
@@ -189,6 +192,7 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       "20261207000009_project_source_write_rpcs.sql",
       "20261207000010_enforce_finalized_brief_immutability.sql",
       "20261207000011_checklist_task_generation.sql",
+      "20261208000001_backend_integrity_and_scale_hardening.sql",
     ]);
 
     for (const file of migrationFiles) {
@@ -755,7 +759,7 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
       }
     }
 
-    expect(activeFunctions.size).toBe(24);
+    expect(activeFunctions.size).toBe(27);
     expect(activeFunctions.has("public.create_project_source")).toBe(true);
     expect(activeFunctions.has("public.update_project_source")).toBe(true);
     expect(activeFunctions.has("public.enforce_finalized_brief_immutability")).toBe(
@@ -763,6 +767,15 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
     );
     expect(
       activeFunctions.has("public.generate_checklist_tasks_from_approved"),
+    ).toBe(true);
+    expect(
+      activeFunctions.has("public.enforce_project_archived_immutability"),
+    ).toBe(true);
+    expect(
+      activeFunctions.has("public.enforce_child_project_not_archived"),
+    ).toBe(true);
+    expect(
+      activeFunctions.has("public.sync_clarification_question_on_response_insert"),
     ).toBe(true);
     for (const [fnName, activeSql] of activeFunctions.entries()) {
       expect(activeSql, `${fnName} still uses invalid pg_catalog.greatest/least`).not.toMatch(
@@ -1077,6 +1090,94 @@ describe("B3 & B3.2 SQL migration static security and contract audit", () => {
     );
     expect(stripped0011).not.toMatch(
       /\bgrant\b[^;]*?\bon\s+(?:table\s+)?public\.checklist_tasks\b/i,
+    );
+  });
+
+  it("000012: enforces 0-100 scale constraints, archival triggers, atomic readiness demotion, parent-first locks, and archived RPC guards", () => {
+    const stripped0012 = hardeningAndScaleSql
+      .replace(/--.*$/gm, "")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+
+    // 1. 0-100 scale migration on requirements & checklist_tasks
+    expect(stripped0012).toMatch(/alter column scope_impact type numeric\(5, 2\)/i);
+    expect(stripped0012).toMatch(/alter column weighted_importance_score type numeric\(5, 2\)/i);
+    expect(stripped0012).toMatch(/alter column importance_score type numeric\(5, 2\)/i);
+    for (const checkName of [
+      "chk_requirements_scope_impact_range",
+      "chk_requirements_time_cost_impact_range",
+      "chk_requirements_dependency_impact_range",
+      "chk_requirements_urgency_range",
+      "chk_requirements_weighted_importance_score_range",
+      "chk_checklist_tasks_importance_score_range",
+    ]) {
+      expect(stripped0012).toContain(checkName);
+    }
+
+    // 2. Archival immutability & clarification sync triggers
+    expect(stripped0012).toMatch(/create trigger trg_projects_archived_immutable/i);
+    expect(stripped0012).toMatch(/create trigger trg_missing_info_project_not_archived/i);
+    expect(stripped0012).toMatch(/create trigger trg_missing_info_links_project_not_archived/i);
+    expect(stripped0012).toMatch(/create trigger trg_clarification_questions_project_not_archived/i);
+    expect(stripped0012).toMatch(/create trigger trg_clarification_responses_project_not_archived/i);
+    expect(stripped0012).toMatch(/create trigger trg_checklist_tasks_project_not_archived/i);
+    expect(stripped0012).toMatch(/create trigger trg_clarification_responses_sync_question/i);
+
+    for (const triggerFn of [
+      "enforce_project_archived_immutability",
+      "enforce_child_project_not_archived",
+      "sync_clarification_question_on_response_insert",
+    ]) {
+      expect(stripped0012).toMatch(
+        new RegExp(
+          `revoke all on function public\\.${triggerFn}\\(\\) from public, anon, authenticated, service_role;`,
+          "i",
+        ),
+      );
+    }
+
+    // 3. All 6 remediated RPCs enforce archived-project [CONFLICT], canonical parent-first lock order, and security hygiene
+    const readinessBody = extractFunctionBody(
+      hardeningAndScaleSql,
+      "record_readiness_assessment",
+    );
+    expect(readinessBody).toMatch(/v_project\.status = 'archived'[\s\S]*\[CONFLICT\]/i);
+    expect(readinessBody).toMatch(
+      /when status = 'ready' and not coalesce\(p_is_brief_ready, false\) then 'in_review'/i,
+    );
+
+    const briefBody = extractFunctionBody(
+      hardeningAndScaleSql,
+      "create_requirement_brief_version",
+    );
+    expect(briefBody).toMatch(/v_project\.status = 'archived'[\s\S]*\[CONFLICT\]/i);
+    expect(briefBody).toMatch(/unresolvedMissingInfoIds/i);
+
+    for (const reqRpc of [
+      "review_requirement_approval",
+      "update_requirement_details",
+      "add_client_instruction_evidence",
+    ]) {
+      const body = extractFunctionBody(hardeningAndScaleSql, reqRpc);
+      const projLockIdx = body.search(/select p\.\*\s+into v_project\s+from public\.projects p[\s\S]*?for update/i);
+      const reqLockIdx = body.search(/select r\.\*\s+into v_req\s+from public\.requirements r[\s\S]*?for update/i);
+      expect(projLockIdx).toBeGreaterThan(-1);
+      expect(reqLockIdx).toBeGreaterThan(projLockIdx);
+      expect(body).toMatch(/v_project\.status = 'archived'[\s\S]*\[CONFLICT\]/i);
+    }
+
+    const clarReviewBody = extractFunctionBody(
+      hardeningAndScaleSql,
+      "review_clarification_response_atomic",
+    );
+    const clarProjLockIdx = clarReviewBody.search(/select p\.\*\s+into v_project\s+from public\.projects p[\s\S]*?for update/i);
+    const clarRespLockIdx = clarReviewBody.search(/select cr\.\*\s+into v_response\s+from public\.clarification_responses cr[\s\S]*?for update/i);
+    expect(clarProjLockIdx).toBeGreaterThan(-1);
+    expect(clarRespLockIdx).toBeGreaterThan(clarProjLockIdx);
+    expect(clarReviewBody).toMatch(/v_project\.status = 'archived'[\s\S]*\[CONFLICT\]/i);
+
+    // 4. Zero service_role / anon / public grants
+    expect(stripped0012).not.toMatch(
+      /\bgrant\b[^;]*?\bto\s+[^;]*\b(public|anon|service_role)\b/i,
     );
   });
 });

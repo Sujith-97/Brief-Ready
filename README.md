@@ -53,7 +53,7 @@ npx playwright test  # Playwright E2E specs (starts built app on port 3100)
 
 ## Deployment Readiness Notes
 
-1. **Database Migrations:** All `12` SQL migrations in [`supabase/migrations/`](supabase/migrations/) (`20261205000001`–`20261207000011`) must be applied to the target Supabase project (`supabase migration list --remote` = `0` pending).
+1. **Database Migrations:** All `13` SQL migrations in [`supabase/migrations/`](supabase/migrations/) (`20261205000001`–`20261208000001`) must be applied to the target Supabase project (`supabase migration list --remote` = `0` pending).
 2. **Hosted Next.js Environment:** Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `GEMINI_API_KEY`, and `GEMINI_MODEL` in your hosting provider; keep `/api/analysis` route runtime budget aligned with hosted timeout limits (`MAX_SYNC_ANALYSIS_SOURCES` guard in [`src/lib/env.server.ts`](src/lib/env.server.ts)).
 3. **Production Supabase Hardening:** Enable Supabase Auth Leaked Password Protection (`auth_leaked_password_protection` advisor warning) and keep email confirmation enabled on production sign-ups.
 

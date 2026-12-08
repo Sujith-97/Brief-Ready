@@ -518,6 +518,16 @@ function createReadinessMockSupabase(
             },
           };
         }
+        if (project.status === "archived") {
+          return {
+            data: null,
+            error: {
+              code: "P0001",
+              message:
+                "[CONFLICT] Cannot recalculate or record readiness assessments for an archived project.",
+            },
+          };
+        }
         const row: SnapshotRow = {
           id: `aaaaaaaa-aaaa-4aaa-8aaa-${String(snapSeq++).padStart(12, "0")}`,
           project_id: projectId,
@@ -533,6 +543,9 @@ function createReadinessMockSupabase(
         };
         store.snapshots.push(row);
         project.readiness_score = Number(params.p_score);
+        if (project.status === "ready" && !row.is_brief_ready) {
+          project.status = "in_review";
+        }
         return { data: structuredClone(row), error: null };
       }
 
@@ -961,11 +974,18 @@ describe("P4.10 SupabaseReadinessService persistence, freshness, and project lif
     expect(store.snapshots).toHaveLength(1);
     expect(store.projects[0]?.status).toBe("ready");
 
-    // Rejects manual transition back to 'ready' if regressed, and assessProject demotes ready -> in_review cleanly
+    // Rejects manual transition back to 'ready' if regressed, and assessProject demotes ready -> in_review atomically via RPC without a second projects.update call
+    const fromSpy = vi.spyOn(ctx.supabase, "from");
     const regressed = await readinessService.assessProject(ctx, PROJ_A);
     expect(store.snapshots).toHaveLength(2);
     expect(regressed.project.status).toBe("in_review");
+    expect(store.projects[0]?.status).toBe("in_review");
     expect(regressed.snapshot.isStale).toBe(false);
+    const projectUpdateCalls = fromSpy.mock.results.filter(
+      (_res, idx) => fromSpy.mock.calls[idx]?.[0] === "projects",
+    );
+    expect(projectUpdateCalls.length).toBe(1); // Only verifyOwnedProject SELECT, never a second UPDATE
+    fromSpy.mockRestore();
 
     await expect(
       projectService.updateProject(ctx, PROJ_A, { status: "ready" }),

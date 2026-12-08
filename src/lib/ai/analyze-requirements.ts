@@ -140,10 +140,10 @@ const SOURCE_EVIDENCE_JSON_SCHEMA: GeminiJsonSchema = {
 const IMPORTANCE_FACTORS_JSON_SCHEMA: GeminiJsonSchema = {
   type: "object",
   properties: {
-    scopeImpact: { type: "number", minimum: 0, maximum: 10 },
-    timeCostImpact: { type: "number", minimum: 0, maximum: 10 },
-    dependencyImpact: { type: "number", minimum: 0, maximum: 10 },
-    urgency: { type: "number", minimum: 0, maximum: 10 },
+    scopeImpact: { type: "number", minimum: 0, maximum: 100 },
+    timeCostImpact: { type: "number", minimum: 0, maximum: 100 },
+    dependencyImpact: { type: "number", minimum: 0, maximum: 100 },
+    urgency: { type: "number", minimum: 0, maximum: 100 },
   },
   required: ["scopeImpact", "timeCostImpact", "dependencyImpact", "urgency"],
   additionalProperties: false,

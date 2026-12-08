@@ -561,7 +561,7 @@ export class SupabaseReadinessService
       );
     }
 
-    const { userId, supabase, requestId } = this.getAuthenticatedContext(ctx);
+    const { supabase, requestId } = this.getAuthenticatedContext(ctx);
     const assessedAt = new Date().toISOString();
     const { assessment, latestDataChangeAt } = await this.loadLiveEvaluation(
       ctx,
@@ -593,28 +593,11 @@ export class SupabaseReadinessService
     this.assertOwnership(recorded.owner_id, ctx);
 
     // Preserve readiness vs lifecycle separation: never auto-promote to 'ready',
-    // and demote a previously 'ready' project back to 'in_review' if readiness regressed.
-    let nextProjectStatus: ProjectStatus = project.status;
-    if (project.status === "ready" && !assessment.isBriefReady) {
-      const { data: updatedProj, error: updateProjErr } = await supabase
-        .from("projects")
-        .update({ status: "in_review" })
-        .eq("id", project.id)
-        .eq("owner_id", userId)
-        .select("id, owner_id, status, readiness_score")
-        .single();
-
-      const updatedRow = this.unwrapSingleResult(
-        {
-          data: (updatedProj as ProjectReadinessRow | null) ?? null,
-          error: updateProjErr,
-        },
-        "demote regressed ready project status",
-        requestId,
-      );
-      this.assertOwnership(updatedRow.owner_id, ctx);
-      nextProjectStatus = updatedRow.status;
-    }
+    // and reflect the atomic ready -> in_review demotion performed by record_readiness_assessment().
+    const nextProjectStatus: ProjectStatus =
+      project.status === "ready" && !assessment.isBriefReady
+        ? "in_review"
+        : project.status;
 
     assessment.assessedAt = recorded.assessed_at;
 

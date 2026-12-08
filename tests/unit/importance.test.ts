@@ -18,16 +18,26 @@ describe("importance scoring formula", () => {
     expect(weightSum).toBeCloseTo(1.0, 6);
   });
 
-  it("computes weighted importance score deterministically", () => {
+  it("computes weighted importance score deterministically on 0-100 scale including 90/80/100/70 = 88", () => {
     const score = calculateImportanceScore({
-      scopeImpact: 8,
-      timeCostImpact: 6,
-      dependencyImpact: 4,
-      urgency: 9,
+      scopeImpact: 80,
+      timeCostImpact: 60,
+      dependencyImpact: 40,
+      urgency: 90,
     });
 
-    // (8 * 0.40) + (6 * 0.25) + (4 * 0.25) + (9 * 0.10) = 3.2 + 1.5 + 1.0 + 0.9 = 6.6
-    expect(score).toBe(6.6);
+    // (80 * 0.40) + (60 * 0.25) + (40 * 0.25) + (90 * 0.10) = 32 + 15 + 10 + 9 = 66
+    expect(score).toBe(66);
+
+    const sanity = buildImportanceAssessment({
+      scopeImpact: 90,
+      timeCostImpact: 80,
+      dependencyImpact: 100,
+      urgency: 70,
+    });
+    // (90 * 0.40) + (80 * 0.25) + (100 * 0.25) + (70 * 0.10) = 36 + 20 + 25 + 7 = 88
+    expect(sanity.weightedScore).toBe(88);
+    expect(sanity.priorityBand).toBe("critical");
   });
 
   it("handles minimum and maximum boundary factor scores", () => {
@@ -42,191 +52,191 @@ describe("importance scoring formula", () => {
 
     expect(
       calculateImportanceScore({
-        scopeImpact: 10,
-        timeCostImpact: 10,
-        dependencyImpact: 10,
-        urgency: 10,
+        scopeImpact: 100,
+        timeCostImpact: 100,
+        dependencyImpact: 100,
+        urgency: 100,
       }),
-    ).toBe(10);
+    ).toBe(100);
   });
 
   it("rejects out-of-range or non-finite factor scores", () => {
     expect(() =>
       calculateImportanceScore({
-        scopeImpact: 11,
-        timeCostImpact: 5,
-        dependencyImpact: 5,
-        urgency: 5,
+        scopeImpact: 101,
+        timeCostImpact: 50,
+        dependencyImpact: 50,
+        urgency: 50,
       }),
     ).toThrow(RangeError);
 
     expect(() =>
       calculateImportanceScore({
-        scopeImpact: 5,
+        scopeImpact: 50,
         timeCostImpact: -1,
-        dependencyImpact: 5,
-        urgency: 5,
+        dependencyImpact: 50,
+        urgency: 50,
       }),
     ).toThrow(RangeError);
 
     expect(() =>
       calculateImportanceScore({
         scopeImpact: Number.NaN,
-        timeCostImpact: 5,
-        dependencyImpact: 5,
-        urgency: 5,
+        timeCostImpact: 50,
+        dependencyImpact: 50,
+        urgency: 50,
       }),
     ).toThrow(RangeError);
   });
 
   it("maps weighted scores to priority bands across exact boundaries and builds full assessment", () => {
     expect(getImportanceBand(0)).toBe("low");
-    expect(getImportanceBand(3.9)).toBe("low");
-    expect(getImportanceBand(3.99)).toBe("low");
-    expect(getImportanceBand(4.0)).toBe("medium");
-    expect(getImportanceBand(5.9)).toBe("medium");
-    expect(getImportanceBand(5.99)).toBe("medium");
-    expect(getImportanceBand(6.0)).toBe("high");
-    expect(getImportanceBand(7.9)).toBe("high");
-    expect(getImportanceBand(7.99)).toBe("high");
-    expect(getImportanceBand(8.0)).toBe("critical");
-    expect(getImportanceBand(10.0)).toBe("critical");
+    expect(getImportanceBand(39)).toBe("low");
+    expect(getImportanceBand(39.99)).toBe("low");
+    expect(getImportanceBand(40)).toBe("medium");
+    expect(getImportanceBand(59)).toBe("medium");
+    expect(getImportanceBand(59.99)).toBe("medium");
+    expect(getImportanceBand(60)).toBe("high");
+    expect(getImportanceBand(79)).toBe("high");
+    expect(getImportanceBand(79.99)).toBe("high");
+    expect(getImportanceBand(80)).toBe("critical");
+    expect(getImportanceBand(100)).toBe("critical");
 
     // Verify computed scores near boundaries do not cross bands due to floating-point drift
     expect(
       buildImportanceAssessment({
-        scopeImpact: 6,
-        timeCostImpact: 6,
+        scopeImpact: 60,
+        timeCostImpact: 60,
         dependencyImpact: 0,
         urgency: 0,
       }),
     ).toMatchObject({
-      weightedScore: 3.9,
+      weightedScore: 39,
       priorityBand: "low",
     });
 
     expect(
       buildImportanceAssessment({
-        scopeImpact: 10,
+        scopeImpact: 100,
         timeCostImpact: 0,
         dependencyImpact: 0,
         urgency: 0,
       }),
     ).toMatchObject({
-      weightedScore: 4,
+      weightedScore: 40,
       priorityBand: "medium",
     });
 
     expect(
       buildImportanceAssessment({
-        scopeImpact: 6,
-        timeCostImpact: 6,
-        dependencyImpact: 8,
+        scopeImpact: 60,
+        timeCostImpact: 60,
+        dependencyImpact: 80,
         urgency: 0,
       }),
     ).toMatchObject({
-      weightedScore: 5.9,
+      weightedScore: 59,
       priorityBand: "medium",
     });
 
     expect(
       buildImportanceAssessment({
-        scopeImpact: 5,
-        timeCostImpact: 6,
-        dependencyImpact: 6,
-        urgency: 10,
+        scopeImpact: 50,
+        timeCostImpact: 60,
+        dependencyImpact: 60,
+        urgency: 100,
       }),
     ).toMatchObject({
-      weightedScore: 6,
+      weightedScore: 60,
       priorityBand: "high",
     });
 
     expect(
       buildImportanceAssessment({
-        scopeImpact: 8,
-        timeCostImpact: 8,
-        dependencyImpact: 8,
-        urgency: 7,
+        scopeImpact: 80,
+        timeCostImpact: 80,
+        dependencyImpact: 80,
+        urgency: 70,
       }),
     ).toMatchObject({
-      weightedScore: 7.9,
+      weightedScore: 79,
       priorityBand: "high",
     });
 
     expect(
       buildImportanceAssessment({
-        scopeImpact: 8,
-        timeCostImpact: 8,
-        dependencyImpact: 8,
-        urgency: 8,
+        scopeImpact: 80,
+        timeCostImpact: 80,
+        dependencyImpact: 80,
+        urgency: 80,
       }),
     ).toMatchObject({
-      weightedScore: 8,
+      weightedScore: 80,
       priorityBand: "critical",
     });
 
     const assessment = buildImportanceAssessment(
       {
-        scopeImpact: 9,
-        timeCostImpact: 8,
-        dependencyImpact: 8,
-        urgency: 7,
+        scopeImpact: 90,
+        timeCostImpact: 80,
+        dependencyImpact: 80,
+        urgency: 70,
       },
       "Core billing dependency",
     );
 
-    expect(assessment.weightedScore).toBe(8.3);
+    expect(assessment.weightedScore).toBe(83);
     expect(assessment.priorityBand).toBe("critical");
     expect(assessment.rationale).toBe("Core billing dependency");
   });
 
   it("determines priority band from unrounded score before 2-decimal rounding", () => {
-    // Raw: 9.99 * 0.40 = 3.996 (< 4 => low), rounded display: 4.00
+    // Raw: 99.99 * 0.40 = 39.996 (< 40 => low), rounded display: 40.00
     expect(
       buildImportanceAssessment({
-        scopeImpact: 9.99,
+        scopeImpact: 99.99,
         timeCostImpact: 0,
         dependencyImpact: 0,
         urgency: 0,
       }),
     ).toMatchObject({
-      weightedScore: 4,
+      weightedScore: 40,
       priorityBand: "low",
     });
 
-    // Raw: 9.99 * 0.40 + 8 * 0.25 = 5.996 (< 6 => medium), rounded display: 6.00
+    // Raw: 99.99 * 0.40 + 80 * 0.25 = 59.996 (< 60 => medium), rounded display: 60.00
     expect(
       buildImportanceAssessment({
-        scopeImpact: 9.99,
-        timeCostImpact: 8,
+        scopeImpact: 99.99,
+        timeCostImpact: 80,
         dependencyImpact: 0,
         urgency: 0,
       }),
     ).toMatchObject({
-      weightedScore: 6,
+      weightedScore: 60,
       priorityBand: "medium",
     });
 
-    // Raw: 9.99 * 0.40 + 8 * 0.25 + 8 * 0.25 = 7.996 (< 8 => high), rounded display: 8.00
+    // Raw: 99.99 * 0.40 + 80 * 0.25 + 80 * 0.25 = 79.996 (< 80 => high), rounded display: 80.00
     expect(
       buildImportanceAssessment({
-        scopeImpact: 9.99,
-        timeCostImpact: 8,
-        dependencyImpact: 8,
+        scopeImpact: 99.99,
+        timeCostImpact: 80,
+        dependencyImpact: 80,
         urgency: 0,
       }),
     ).toMatchObject({
-      weightedScore: 8,
+      weightedScore: 80,
       priorityBand: "high",
     });
   });
 
   it("formats importance rationales from complete, partial, or missing factorRationales without ambiguity duplication", () => {
     const factors = {
-      scopeImpact: 8,
-      timeCostImpact: 5,
-      dependencyImpact: 7,
-      urgency: 8,
+      scopeImpact: 80,
+      timeCostImpact: 50,
+      dependencyImpact: 70,
+      urgency: 80,
     };
 
     const full = formatImportanceRationale(factors, {
@@ -236,7 +246,7 @@ describe("importance scoring formula", () => {
       urgency: "Needed for initial store launch.",
     });
     expect(full).toBe(
-      "Scope (8/10): Core customer authentication flow. | Time/Cost (5/10): Standard credential persistence. | Dependency (7/10): Prerequisite for order history. | Urgency (8/10): Needed for initial store launch.",
+      "Scope (80/100): Core customer authentication flow. | Time/Cost (50/100): Standard credential persistence. | Dependency (70/100): Prerequisite for order history. | Urgency (80/100): Needed for initial store launch.",
     );
 
     const partial = formatImportanceRationale(factors, {
@@ -244,12 +254,12 @@ describe("importance scoring formula", () => {
       dependencyImpact: "Prerequisite for order history.",
     });
     expect(partial).toBe(
-      "Scope (8/10): Core customer authentication flow. | Time/Cost: 5/10 | Dependency (7/10): Prerequisite for order history. | Urgency: 8/10",
+      "Scope (80/100): Core customer authentication flow. | Time/Cost: 50/100 | Dependency (70/100): Prerequisite for order history. | Urgency: 80/100",
     );
 
     const fallback = formatImportanceRationale(factors, {});
     expect(fallback).toBe(
-      "Weighted score 7.00/10 (high): Scope 8/10, Time/Cost 5/10, Dependency 7/10, Urgency 8/10.",
+      "Weighted score 70.00/100 (high): Scope 80/100, Time/Cost 50/100, Dependency 70/100, Urgency 80/100.",
     );
 
     expect(formatImportanceRationale(factors, undefined)).toBe(fallback);

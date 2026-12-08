@@ -134,7 +134,7 @@ export const requirementSchema = z.object({
   approvalStatus: developerApprovalStatusSchema,
   importance: z.object({
     factors: importanceFactorScoresSchema,
-    weightedScore: z.number().min(0).max(10),
+    weightedScore: z.number().min(0).max(100),
     priorityBand: importanceBandSchema,
     rationale: z.string().nullable(),
     factorRationales: z

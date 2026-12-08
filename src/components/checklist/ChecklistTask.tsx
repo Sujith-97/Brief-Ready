@@ -181,7 +181,7 @@ export function ChecklistTask({
                 {task.priority}
               </Badge>
               <Badge variant="outline" className="font-mono text-[11px]">
-                Score {task.importanceScore.toFixed(2)}
+                Score {task.importanceScore.toFixed(2)}/100
               </Badge>
               <Badge
                 variant={isGenerated ? "info" : "secondary"}

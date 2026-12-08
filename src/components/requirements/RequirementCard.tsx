@@ -150,7 +150,7 @@ export function RequirementCard({
               {requirement.category.replace("_", " ")}
             </Badge>
             <Badge variant="secondary" className="font-mono">
-              Score: {importance.weightedScore.toFixed(2)} / 10 (
+              Score: {importance.weightedScore.toFixed(2)} / 100 (
               {importance.priorityBand})
             </Badge>
           </div>
@@ -278,25 +278,25 @@ export function RequirementCard({
           <div>
             <p className="text-muted-foreground">Scope (40%)</p>
             <p className="font-mono font-semibold">
-              {importance.factors.scopeImpact}/10
+              {importance.factors.scopeImpact}/100
             </p>
           </div>
           <div>
             <p className="text-muted-foreground">Time/Cost (25%)</p>
             <p className="font-mono font-semibold">
-              {importance.factors.timeCostImpact}/10
+              {importance.factors.timeCostImpact}/100
             </p>
           </div>
           <div>
             <p className="text-muted-foreground">Dependency (25%)</p>
             <p className="font-mono font-semibold">
-              {importance.factors.dependencyImpact}/10
+              {importance.factors.dependencyImpact}/100
             </p>
           </div>
           <div>
             <p className="text-muted-foreground">Urgency (10%)</p>
             <p className="font-mono font-semibold">
-              {importance.factors.urgency}/10
+              {importance.factors.urgency}/100
             </p>
           </div>
         </div>
@@ -305,7 +305,7 @@ export function RequirementCard({
           <p className="font-semibold text-foreground">Importance Rationale</p>
           <p className="text-muted-foreground leading-relaxed">
             {importance.rationale?.trim() ||
-              `Weighted importance score ${importance.weightedScore.toFixed(2)}/10 (${importance.priorityBand}) calculated deterministically from factor inputs.`}
+              `Weighted importance score ${importance.weightedScore.toFixed(2)}/100 (${importance.priorityBand}) calculated deterministically from factor inputs.`}
           </p>
         </div>
 

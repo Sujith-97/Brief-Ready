@@ -896,6 +896,7 @@ export function ProjectWorkspaceShell({
           ? "Matching client instruction source already exists; existing saved source loaded without creating a duplicate."
           : "Client instruction source saved.",
       });
+      void loadReadiness();
     } catch {
       setSourceFeedback({
         type: "error",
@@ -1029,6 +1030,7 @@ export function ProjectWorkspaceShell({
         type: "info",
         message: `Updated "${updatedSource.sourceLabel}".`,
       });
+      void loadReadiness();
     } catch {
       setEditSourceFeedback({
         type: "error",
@@ -4370,7 +4372,7 @@ export function ProjectWorkspaceShell({
                       {eligibleTaskRequirements.map((req) => (
                         <option key={req.id} value={req.id}>
                           {req.code} — {req.title} (score{" "}
-                          {req.importance.weightedScore.toFixed(1)})
+                          {req.importance.weightedScore.toFixed(1)}/100)
                         </option>
                       ))}
                     </Select>

@@ -5,7 +5,7 @@ import type {
 } from "@/types";
 
 export const IMPORTANCE_FACTOR_MIN = 0;
-export const IMPORTANCE_FACTOR_MAX = 10;
+export const IMPORTANCE_FACTOR_MAX = 100;
 
 export const IMPORTANCE_WEIGHTS = {
   scopeImpact: 0.4,
@@ -53,9 +53,9 @@ export function calculateImportanceScore(
 }
 
 export function getImportanceBand(weightedScore: number): ImportanceBand {
-  if (weightedScore >= 8) return "critical";
-  if (weightedScore >= 6) return "high";
-  if (weightedScore >= 4) return "medium";
+  if (weightedScore >= 80) return "critical";
+  if (weightedScore >= 60) return "high";
+  if (weightedScore >= 40) return "medium";
   return "low";
 }
 
@@ -115,16 +115,16 @@ export function formatImportanceRationale(
 
   if (!hasAnyFactorRationale) {
     const scoreBreakdown = trimmedEntries
-      .map((entry) => `${entry.label} ${entry.score}/10`)
+      .map((entry) => `${entry.label} ${entry.score}/100`)
       .join(", ");
-    return `Weighted score ${weightedScore.toFixed(2)}/10 (${priorityBand}): ${scoreBreakdown}.`;
+    return `Weighted score ${weightedScore.toFixed(2)}/100 (${priorityBand}): ${scoreBreakdown}.`;
   }
 
   return trimmedEntries
     .map((entry) =>
       entry.note
-        ? `${entry.label} (${entry.score}/10): ${entry.note}`
-        : `${entry.label}: ${entry.score}/10`,
+        ? `${entry.label} (${entry.score}/100): ${entry.note}`
+        : `${entry.label}: ${entry.score}/100`,
     )
     .join(" | ");
 }

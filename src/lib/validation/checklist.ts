@@ -40,7 +40,7 @@ export const checklistImportanceScoreSchema = z
   .number()
   .finite()
   .min(0)
-  .max(10)
+  .max(100)
   .refine(
     (value) => Math.abs(Math.round(value * 100) - value * 100) < 1e-6,
     "importanceScore supports at most 2 decimal places.",

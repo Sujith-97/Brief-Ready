@@ -3224,6 +3224,16 @@ describe("readiness & project lifecycle API routes (P4.10 GET, POST & PATCH inte
           };
         }
         if (fn === "record_readiness_assessment") {
+          if (projectRow.status === "archived") {
+            return {
+              data: null,
+              error: {
+                code: "P0001",
+                message:
+                  "[CONFLICT] Cannot recalculate or record readiness assessments for an archived project.",
+              },
+            };
+          }
           const row = {
             id: `77777777-7777-4777-8777-${String(snapSeq++).padStart(12, "0")}`,
             project_id: PROJECT_ID,
@@ -3237,6 +3247,9 @@ describe("readiness & project lifecycle API routes (P4.10 GET, POST & PATCH inte
           };
           snapshotRows.push(row);
           projectRow.readiness_score = Number(params.p_score);
+          if (projectRow.status === "ready" && !row.is_brief_ready) {
+            projectRow.status = "in_review";
+          }
           return { data: structuredClone(row), error: null };
         }
         throw new Error(`Unexpected RPC: ${fn}`);

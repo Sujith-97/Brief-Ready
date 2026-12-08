@@ -100,7 +100,7 @@ export interface SourceEvidence {
 }
 
 /**
- * Four individual importance dimensions scored on a 0–10 scale.
+ * Four individual importance dimensions scored on a 0–100 scale.
  * Weighted total is ALWAYS computed in the application layer, never by Gemini.
  */
 export interface ImportanceFactorScores {

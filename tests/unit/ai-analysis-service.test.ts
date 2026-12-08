@@ -181,16 +181,16 @@ describe("analyzeRequirements orchestration service", () => {
       expect(result.clarificationQuestions).toHaveLength(2);
 
       // Stage D deterministic importance checks:
-      // req-1 factors: 8*0.40 + 6*0.25 + 9*0.25 + 8*0.10 = 3.2 + 1.5 + 2.25 + 0.8 = 7.75 (high)
-      // req-2 factors: 5*0.40 + 4*0.25 + 3*0.25 + 5*0.10 = 2.0 + 1.0 + 0.75 + 0.5 = 4.25 (medium)
+      // req-1 factors: 80*0.40 + 60*0.25 + 90*0.25 + 80*0.10 = 32 + 15 + 22.5 + 8 = 77.5 (high)
+      // req-2 factors: 50*0.40 + 40*0.25 + 30*0.25 + 50*0.10 = 20 + 10 + 7.5 + 5 = 42.5 (medium)
       expect(result.requirements[0]?.requirement.importance.weightedScore).toBe(
-        7.75,
+        77.5,
       );
       expect(result.requirements[0]?.requirement.importance.priorityBand).toBe(
         "high",
       );
       expect(result.requirements[1]?.requirement.importance.weightedScore).toBe(
-        4.25,
+        42.5,
       );
       expect(result.requirements[1]?.requirement.importance.priorityBand).toBe(
         "medium",
@@ -292,10 +292,10 @@ describe("analyzeRequirements orchestration service", () => {
             ambiguityNotes:
               "Supported export file formats (e.g., CSV, PDF, Excel) are not specified in the workshop notes.",
             importanceFactors: {
-              scopeImpact: 7,
-              timeCostImpact: 6,
-              dependencyImpact: 5,
-              urgency: 6,
+              scopeImpact: 70,
+              timeCostImpact: 60,
+              dependencyImpact: 50,
+              urgency: 60,
             },
           },
           ...collegeStageA.unclearRequirements,
@@ -385,8 +385,8 @@ describe("analyzeRequirements orchestration service", () => {
         collegeStageA.confirmedRequirements.find((r) => r.tempKey === "req-4")!
           .evidence[0]!.excerpt,
       );
-      // 7*0.4 + 6*0.25 + 5*0.25 + 6*0.1 = 2.8 + 1.5 + 1.25 + 0.6 = 6.15 (high)
-      expect(unclearReq4?.requirement.importance.weightedScore).toBe(6.15);
+      // 70*0.4 + 60*0.25 + 50*0.25 + 60*0.1 = 28 + 15 + 12.5 + 6 = 61.5 (high)
+      expect(unclearReq4?.requirement.importance.weightedScore).toBe(61.5);
       expect(unclearReq4?.requirement.importance.priorityBand).toBe("high");
     });
 
@@ -411,10 +411,10 @@ describe("analyzeRequirements orchestration service", () => {
             ambiguityNotes:
               "Allowed workflow status values ('standard statuses') and transitions are undefined.",
             importanceFactors: {
-              scopeImpact: 8,
-              timeCostImpact: 6,
-              dependencyImpact: 7,
-              urgency: 8,
+              scopeImpact: 80,
+              timeCostImpact: 60,
+              dependencyImpact: 70,
+              urgency: 80,
             },
           },
           ...freelancerStageA.unclearRequirements,
@@ -494,8 +494,8 @@ describe("analyzeRequirements orchestration service", () => {
       expect(result.missingDecisions.map((d) => d.title)).toContain(
         "File-Retention Policy",
       );
-      // 8*0.4 + 6*0.25 + 7*0.25 + 8*0.1 = 3.2 + 1.5 + 1.75 + 0.8 = 7.25 (high)
-      expect(req5?.requirement.importance.weightedScore).toBe(7.25);
+      // 80*0.4 + 60*0.25 + 70*0.25 + 80*0.1 = 32 + 15 + 17.5 + 8 = 72.5 (high)
+      expect(req5?.requirement.importance.weightedScore).toBe(72.5);
       expect(req5?.requirement.importance.priorityBand).toBe("high");
     });
 
@@ -881,15 +881,15 @@ describe("analyzeRequirements orchestration service", () => {
       const confirmed = (
         tamperedRawJson.confirmedRequirements as Array<Record<string, unknown>>
       )[0]!;
-      // Set exact factors that yield 4.00 ("medium"): 10*0.4 + 0 + 0 + 0 = 4.0
+      // Set exact factors that yield 40.00 ("medium"): 100*0.4 + 0 + 0 + 0 = 40.0
       confirmed.importanceFactors = {
-        scopeImpact: 10,
+        scopeImpact: 100,
         timeCostImpact: 0,
         dependencyImpact: 0,
         urgency: 0,
       };
-      // Adversarial Gemini fields attempting to force 9.9 / critical
-      confirmed.weightedScore = 9.9;
+      // Adversarial Gemini fields attempting to force 99 / critical
+      confirmed.weightedScore = 99;
       confirmed.priorityBand = "critical";
       confirmed.approvalStatus = "approved";
       tamperedRawJson.unresolvedImplementationDetails = [];
@@ -912,7 +912,7 @@ describe("analyzeRequirements orchestration service", () => {
       });
 
       expect(result.requirements[0]?.requirement.importance.weightedScore).toBe(
-        4,
+        40,
       );
       expect(result.requirements[0]?.requirement.importance.priorityBand).toBe(
         "medium",
@@ -922,10 +922,10 @@ describe("analyzeRequirements orchestration service", () => {
 
     it("uses unrounded deterministic priority calculation inside analyzeRequirements", async () => {
       const boundaryFixture = cloneFixture();
-      // Raw: 9.99 * 0.40 + 8 * 0.25 = 5.996 (< 6 => medium), rounded display: 6.00
+      // Raw: 99.99 * 0.40 + 80 * 0.25 = 59.996 (< 60 => medium), rounded display: 60.00
       boundaryFixture.confirmedRequirements[0]!.importanceFactors = {
-        scopeImpact: 9.99,
-        timeCostImpact: 8,
+        scopeImpact: 99.99,
+        timeCostImpact: 80,
         dependencyImpact: 0,
         urgency: 0,
       };
@@ -946,7 +946,7 @@ describe("analyzeRequirements orchestration service", () => {
       );
 
       expect(result.requirements[0]?.requirement.importance.weightedScore).toBe(
-        6,
+        60,
       );
       expect(result.requirements[0]?.requirement.importance.priorityBand).toBe(
         "medium",
@@ -1417,8 +1417,8 @@ describe("analyzeRequirements orchestration service", () => {
         collegeStageA.confirmedRequirements.find((r) => r.tempKey === "req-4")!
           .evidence[0]!.excerpt,
       );
-      // 7*0.40 + 6*0.25 + 5*0.25 + 6*0.10 = 6.15 (high)
-      expect(req4Draft?.requirement.importance.weightedScore).toBe(6.15);
+      // 70*0.40 + 60*0.25 + 50*0.25 + 60*0.10 = 61.5 (high)
+      expect(req4Draft?.requirement.importance.weightedScore).toBe(61.5);
       expect(req4Draft?.requirement.importance.priorityBand).toBe("high");
 
       // Final summary is reconciled with normalized buckets and never calls req-4 confirmed.
@@ -1472,10 +1472,10 @@ describe("analyzeRequirements orchestration service", () => {
             category: "functional" as const,
             classification: "confirmed" as const,
             importanceFactors: {
-              scopeImpact: 7,
-              timeCostImpact: 4,
-              dependencyImpact: 8,
-              urgency: 8,
+              scopeImpact: 70,
+              timeCostImpact: 40,
+              dependencyImpact: 80,
+              urgency: 80,
             },
             evidence: [
               {
@@ -1524,10 +1524,10 @@ describe("analyzeRequirements orchestration service", () => {
             category: "functional" as const,
             classification: "unclear" as const,
             importanceFactors: {
-              scopeImpact: 7,
-              timeCostImpact: 5,
-              dependencyImpact: 6,
-              urgency: 7,
+              scopeImpact: 70,
+              timeCostImpact: 50,
+              dependencyImpact: 60,
+              urgency: 70,
             },
             evidence: [
               {
@@ -1636,9 +1636,9 @@ describe("analyzeRequirements orchestration service", () => {
       expect(
         result.requirements.every((r) => r.requirement.approvalStatus === "pending"),
       ).toBe(true);
-      // req-1 score: 7*0.40 + 4*0.25 + 8*0.25 + 8*0.10 = 2.8+1.0+2.0+0.8 = 6.6 (high)
+      // req-1 score: 70*0.40 + 40*0.25 + 80*0.25 + 80*0.10 = 28+10+20+8 = 66 (high)
       expect(result.requirements[0]?.requirement.importance.weightedScore).toBe(
-        6.6,
+        66,
       );
       expect(result.requirements[0]?.requirement.importance.priorityBand).toBe(
         "high",
@@ -1837,10 +1837,10 @@ describe("analyzeRequirements orchestration service", () => {
             category: "functional" as const,
             classification: "confirmed" as const,
             importanceFactors: {
-              scopeImpact: 5,
-              timeCostImpact: 4,
-              dependencyImpact: 3,
-              urgency: 5,
+              scopeImpact: 50,
+              timeCostImpact: 40,
+              dependencyImpact: 30,
+              urgency: 50,
             },
             evidence: [
               {
@@ -1947,8 +1947,8 @@ describe("analyzeRequirements orchestration service", () => {
       );
       expect(req2.requirement.evidence[0]?.excerpt).toBe(EMAIL_SOURCE);
       expect(req2.requirement.approvalStatus).toBe("pending");
-      // 5*0.40 + 4*0.25 + 3*0.25 + 5*0.10 = 4.25 (medium)
-      expect(req2.requirement.importance.weightedScore).toBe(4.25);
+      // 50*0.40 + 40*0.25 + 30*0.25 + 50*0.10 = 42.5 (medium)
+      expect(req2.requirement.importance.weightedScore).toBe(42.5);
       expect(req2.requirement.importance.priorityBand).toBe("medium");
     });
   });
@@ -1969,10 +1969,10 @@ describe("analyzeRequirements orchestration service", () => {
           {
             ...structuredClone(stageAOutput.confirmedRequirements[0]!),
             importanceFactors: {
-              scopeImpact: 9,
-              timeCostImpact: 8,
-              dependencyImpact: 9,
-              urgency: 7,
+              scopeImpact: 90,
+              timeCostImpact: 80,
+              dependencyImpact: 90,
+              urgency: 70,
             },
           },
         ],
@@ -1980,8 +1980,8 @@ describe("analyzeRequirements orchestration service", () => {
           {
             ...structuredClone(stageAOutput.unclearRequirements[0]!),
             importanceFactors: {
-              scopeImpact: 9.99,
-              timeCostImpact: 8,
+              scopeImpact: 99.99,
+              timeCostImpact: 80,
               dependencyImpact: 0,
               urgency: 0,
             },
@@ -2065,20 +2065,20 @@ describe("analyzeRequirements orchestration service", () => {
       expect(result.missingDecisions).toHaveLength(1);
       expect(result.missingDecisions[0]?.severity).toBe("critical");
 
-      // Sequential deterministic codes + unrounded priority check on req-2 (5.996 -> medium, rounded 6)
+      // Sequential deterministic codes + unrounded priority check on req-2 (59.996 -> medium, rounded 60)
       expect(result.requirements.map((r) => r.requirement.code)).toEqual([
         "REQ-001",
         "REQ-002",
       ]);
-      // req-1: 9*0.40 + 8*0.25 + 9*0.25 + 7*0.10 = 3.6 + 2.0 + 2.25 + 0.7 = 8.55 (critical)
+      // req-1: 90*0.40 + 80*0.25 + 90*0.25 + 70*0.10 = 36 + 20 + 22.5 + 7 = 85.5 (critical)
       expect(result.requirements[0]?.requirement.importance.weightedScore).toBe(
-        8.55,
+        85.5,
       );
       expect(result.requirements[0]?.requirement.importance.priorityBand).toBe(
         "critical",
       );
       expect(result.requirements[1]?.requirement.importance.weightedScore).toBe(
-        6,
+        60,
       );
       expect(result.requirements[1]?.requirement.importance.priorityBand).toBe(
         "medium",
@@ -2626,10 +2626,10 @@ describe("analyzeRequirements orchestration service", () => {
             category: "functional" as const,
             classification: "confirmed" as const,
             importanceFactors: {
-              scopeImpact: 7,
-              timeCostImpact: 5,
-              dependencyImpact: 6,
-              urgency: 7,
+              scopeImpact: 70,
+              timeCostImpact: 50,
+              dependencyImpact: 60,
+              urgency: 70,
             },
             factorRationales: {
               scopeImpact: "Core artifact sharing.",
@@ -3358,10 +3358,10 @@ describe("analyzeRequirements orchestration service", () => {
               category: "functional",
               classification: "confirmed",
               importanceFactors: {
-                scopeImpact: 7,
-                timeCostImpact: 4,
-                dependencyImpact: 6,
-                urgency: 8,
+                scopeImpact: 70,
+                timeCostImpact: 40,
+                dependencyImpact: 60,
+                urgency: 80,
               },
               evidence: [
                 {
@@ -3415,10 +3415,10 @@ describe("analyzeRequirements orchestration service", () => {
               category: "functional",
               classification: "unclear",
               importanceFactors: {
-                scopeImpact: 7,
-                timeCostImpact: 6,
-                dependencyImpact: 7,
-                urgency: 7,
+                scopeImpact: 70,
+                timeCostImpact: 60,
+                dependencyImpact: 70,
+                urgency: 70,
               },
               evidence: [
                 {
@@ -3521,7 +3521,7 @@ describe("analyzeRequirements orchestration service", () => {
       )!;
 
       expect(req1MissingRationales.requirement.importance.rationale).toBe(
-        "Weighted score 6.10/10 (high): Scope 7/10, Time/Cost 4/10, Dependency 6/10, Urgency 8/10.",
+        "Weighted score 61.00/100 (high): Scope 70/100, Time/Cost 40/100, Dependency 60/100, Urgency 80/100.",
       );
       expect(req2WithRationales.requirement.importance.rationale).toContain(
         "Direct catalog search capability.",
@@ -3529,7 +3529,7 @@ describe("analyzeRequirements orchestration service", () => {
       expect(
         req4UnclearMissingRationales.requirement.importance.rationale,
       ).toBe(
-        "Weighted score 6.75/10 (high): Scope 7/10, Time/Cost 6/10, Dependency 7/10, Urgency 7/10.",
+        "Weighted score 67.50/100 (high): Scope 70/100, Time/Cost 60/100, Dependency 70/100, Urgency 70/100.",
       );
       expect(
         req4UnclearMissingRationales.requirement.importance.rationale,
@@ -3586,10 +3586,10 @@ describe("analyzeRequirements orchestration service", () => {
             category: "functional" as const,
             classification: "confirmed" as const,
             importanceFactors: {
-              scopeImpact: 7,
-              timeCostImpact: 5,
-              dependencyImpact: 6,
-              urgency: 7,
+              scopeImpact: 70,
+              timeCostImpact: 50,
+              dependencyImpact: 60,
+              urgency: 70,
             },
             factorRationales: {
               scopeImpact: "Core artifact sharing capability.",
@@ -4566,10 +4566,10 @@ describe("analyzeRequirements orchestration service", () => {
             category: "functional" as const,
             classification: "confirmed" as const,
             importanceFactors: {
-              scopeImpact: 7,
-              timeCostImpact: 5,
-              dependencyImpact: 6,
-              urgency: 7,
+              scopeImpact: 70,
+              timeCostImpact: 50,
+              dependencyImpact: 60,
+              urgency: 70,
             },
             factorRationales: {
               scopeImpact: "Shared project artifact exchange.",
@@ -4842,8 +4842,8 @@ describe("analyzeRequirements orchestration service", () => {
       expect(req2Draft.requirement.importance.rationale).not.toContain(
         "storage quota limits",
       );
-      // 7*0.4 + 5*0.25 + 6*0.25 + 7*0.1 = 2.8 + 1.25 + 1.5 + 0.7 = 6.25 (high)
-      expect(req2Draft.requirement.importance.weightedScore).toBe(6.25);
+      // 70*0.4 + 50*0.25 + 60*0.25 + 70*0.1 = 28 + 12.5 + 15 + 7 = 62.5 (high)
+      expect(req2Draft.requirement.importance.weightedScore).toBe(62.5);
       expect(req2Draft.requirement.importance.priorityBand).toBe("high");
 
       // Upload constraints (md-1) & post-completion retention (md-2) stay separate even when both link req-2.

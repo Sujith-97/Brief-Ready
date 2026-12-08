@@ -93,7 +93,7 @@ describe("shared contracts and domain invariants", () => {
 
     expect(draft.classification).toBe("confirmed");
     expect(draft.approvalStatus).toBe("pending");
-    expect(draft.importance.weightedScore).toBe(7.75);
+    expect(draft.importance.weightedScore).toBe(77.5);
     expect(canCreateChecklistTaskFromRequirement(draft)).toBe(false);
   });
 

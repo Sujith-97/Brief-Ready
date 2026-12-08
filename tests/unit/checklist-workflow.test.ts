@@ -614,7 +614,7 @@ describe("P4.9 checklist validation schemas", () => {
     expect(
       updateChecklistTaskInputSchema.safeParse({
         taskId: REQ_APPROVED_1,
-        importanceScore: 10.5,
+        importanceScore: 100.5,
       }).success,
     ).toBe(false);
 
@@ -1085,7 +1085,7 @@ describe("P4.9 checklist UI helpers and ChecklistTask SSR rendering", () => {
           description: "Implement dual approval threshold check.",
           status: "in_progress",
           priority: "critical",
-          importanceScore: 9.2,
+          importanceScore: 92,
           assigneeName: "Sujith",
           dueDate: "2026-12-24",
           creationMode: "generated",
@@ -1123,7 +1123,7 @@ describe("P4.9 checklist UI helpers and ChecklistTask SSR rendering", () => {
           description: "Developer follow-up task",
           status: "todo",
           priority: "medium",
-          importanceScore: 3.1,
+          importanceScore: 31,
           assigneeName: null,
           dueDate: null,
           creationMode: "manual",

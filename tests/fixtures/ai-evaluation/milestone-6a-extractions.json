@@ -14,10 +14,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 7,
-            "timeCostImpact": 4,
-            "dependencyImpact": 8,
-            "urgency": 8
+            "scopeImpact": 70,
+            "timeCostImpact": 40,
+            "dependencyImpact": 80,
+            "urgency": 80
           },
           "factorRationales": {
             "scopeImpact": "Enables core customer identity and authenticated access to order history and checkout features.",
@@ -43,10 +43,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 8,
-            "timeCostImpact": 5,
-            "dependencyImpact": 6,
-            "urgency": 8
+            "scopeImpact": 80,
+            "timeCostImpact": 50,
+            "dependencyImpact": 60,
+            "urgency": 80
           },
           "factorRationales": {
             "scopeImpact": "Forms the primary mechanism for shoppers to discover merchandise.",
@@ -72,10 +72,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 7,
-            "timeCostImpact": 4,
-            "dependencyImpact": 7,
-            "urgency": 8
+            "scopeImpact": 70,
+            "timeCostImpact": 40,
+            "dependencyImpact": 70,
+            "urgency": 80
           },
           "factorRationales": {
             "scopeImpact": "Core e-commerce functionality bridging product browsing and checkout.",
@@ -101,10 +101,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 5,
-            "timeCostImpact": 3,
-            "dependencyImpact": 4,
-            "urgency": 5
+            "scopeImpact": 50,
+            "timeCostImpact": 30,
+            "dependencyImpact": 40,
+            "urgency": 50
           },
           "factorRationales": {
             "scopeImpact": "Provides post-purchase visibility for registered users.",
@@ -130,10 +130,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 7,
-            "timeCostImpact": 5,
-            "dependencyImpact": 6,
-            "urgency": 7
+            "scopeImpact": 70,
+            "timeCostImpact": 50,
+            "dependencyImpact": 60,
+            "urgency": 70
           },
           "factorRationales": {
             "scopeImpact": "Essential back-office capability for catalog maintenance.",
@@ -161,10 +161,10 @@
           "category": "functional",
           "classification": "unclear",
           "importanceFactors": {
-            "scopeImpact": 9,
-            "timeCostImpact": 6,
-            "dependencyImpact": 9,
-            "urgency": 9
+            "scopeImpact": 90,
+            "timeCostImpact": 60,
+            "dependencyImpact": 90,
+            "urgency": 90
           },
           "factorRationales": {
             "scopeImpact": "Central to monetizing transactions and order confirmation workflows.",
@@ -190,10 +190,10 @@
           "category": "functional",
           "classification": "unclear",
           "importanceFactors": {
-            "scopeImpact": 7,
-            "timeCostImpact": 6,
-            "dependencyImpact": 6,
-            "urgency": 7
+            "scopeImpact": 70,
+            "timeCostImpact": 60,
+            "dependencyImpact": 60,
+            "urgency": 70
           },
           "factorRationales": {
             "scopeImpact": "Affects customer checkout calculation and fulfillment operations.",
@@ -272,10 +272,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 9,
-            "timeCostImpact": 6,
-            "dependencyImpact": 9,
-            "urgency": 8
+            "scopeImpact": 90,
+            "timeCostImpact": 60,
+            "dependencyImpact": 90,
+            "urgency": 80
           },
           "factorRationales": {
             "scopeImpact": "Governs access rights across the entire application and all user types.",
@@ -301,10 +301,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 7,
-            "timeCostImpact": 5,
-            "dependencyImpact": 7,
-            "urgency": 7
+            "scopeImpact": 70,
+            "timeCostImpact": 50,
+            "dependencyImpact": 70,
+            "urgency": 70
           },
           "factorRationales": {
             "scopeImpact": "Core administrative capability for student lifecycle data.",
@@ -330,10 +330,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 8,
-            "timeCostImpact": 5,
-            "dependencyImpact": 6,
-            "urgency": 8
+            "scopeImpact": 80,
+            "timeCostImpact": 50,
+            "dependencyImpact": 60,
+            "urgency": 80
           },
           "factorRationales": {
             "scopeImpact": "Core feature pillar for the academic portal.",
@@ -359,10 +359,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 7,
-            "timeCostImpact": 6,
-            "dependencyImpact": 5,
-            "urgency": 6
+            "scopeImpact": 70,
+            "timeCostImpact": 60,
+            "dependencyImpact": 50,
+            "urgency": 60
           },
           "factorRationales": {
             "scopeImpact": "Provides essential oversight and export capability for academic operations.",
@@ -390,10 +390,10 @@
           "category": "functional",
           "classification": "unclear",
           "importanceFactors": {
-            "scopeImpact": 5,
-            "timeCostImpact": 4,
-            "dependencyImpact": 4,
-            "urgency": 5
+            "scopeImpact": 50,
+            "timeCostImpact": 40,
+            "dependencyImpact": 40,
+            "urgency": 50
           },
           "factorRationales": {
             "scopeImpact": "Adds exception-handling workflow to the attendance module.",
@@ -419,10 +419,10 @@
           "category": "functional",
           "classification": "unclear",
           "importanceFactors": {
-            "scopeImpact": 6,
-            "timeCostImpact": 5,
-            "dependencyImpact": 4,
-            "urgency": 5
+            "scopeImpact": 60,
+            "timeCostImpact": 50,
+            "dependencyImpact": 40,
+            "urgency": 50
           },
           "factorRationales": {
             "scopeImpact": "Introduces automated student notification triggers.",
@@ -501,10 +501,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 9,
-            "timeCostImpact": 4,
-            "dependencyImpact": 8,
-            "urgency": 8
+            "scopeImpact": 90,
+            "timeCostImpact": 40,
+            "dependencyImpact": 80,
+            "urgency": 80
           },
           "factorRationales": {
             "scopeImpact": "Forms the foundational entry point for all project workflows in the portal.",
@@ -530,10 +530,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 7,
-            "timeCostImpact": 6,
-            "dependencyImpact": 6,
-            "urgency": 7
+            "scopeImpact": 70,
+            "timeCostImpact": 60,
+            "dependencyImpact": 60,
+            "urgency": 70
           },
           "factorRationales": {
             "scopeImpact": "Key collaboration feature for sharing design assets and documents.",
@@ -559,10 +559,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 6,
-            "timeCostImpact": 6,
-            "dependencyImpact": 4,
-            "urgency": 6
+            "scopeImpact": 60,
+            "timeCostImpact": 60,
+            "dependencyImpact": 40,
+            "urgency": 60
           },
           "factorRationales": {
             "scopeImpact": "Provides communication tooling directly within the project workspace.",
@@ -588,10 +588,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 8,
-            "timeCostImpact": 5,
-            "dependencyImpact": 7,
-            "urgency": 8
+            "scopeImpact": 80,
+            "timeCostImpact": 50,
+            "dependencyImpact": 70,
+            "urgency": 80
           },
           "factorRationales": {
             "scopeImpact": "Core project management pillar for tracking time-sensitive deliverables.",
@@ -617,10 +617,10 @@
           "category": "functional",
           "classification": "confirmed",
           "importanceFactors": {
-            "scopeImpact": 8,
-            "timeCostImpact": 6,
-            "dependencyImpact": 7,
-            "urgency": 8
+            "scopeImpact": 80,
+            "timeCostImpact": 60,
+            "dependencyImpact": 70,
+            "urgency": 80
           },
           "factorRationales": {
             "scopeImpact": "Enables the core workflow loop between freelancers executing work and clients reviewing it.",
@@ -648,10 +648,10 @@
           "category": "functional",
           "classification": "unclear",
           "importanceFactors": {
-            "scopeImpact": 7,
-            "timeCostImpact": 5,
-            "dependencyImpact": 6,
-            "urgency": 6
+            "scopeImpact": 70,
+            "timeCostImpact": 50,
+            "dependencyImpact": 60,
+            "urgency": 60
           },
           "factorRationales": {
             "scopeImpact": "Affects dispute resolution and client expectations around deliverables.",

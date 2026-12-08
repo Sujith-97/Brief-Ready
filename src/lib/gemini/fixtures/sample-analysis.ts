@@ -21,10 +21,10 @@ export const SAMPLE_AI_ANALYSIS_FIXTURE: AiAnalysisStructuredOutput = {
       category: "functional",
       classification: "confirmed",
       importanceFactors: {
-        scopeImpact: 8,
-        timeCostImpact: 6,
-        dependencyImpact: 9,
-        urgency: 8,
+        scopeImpact: 80,
+        timeCostImpact: 60,
+        dependencyImpact: 90,
+        urgency: 80,
       },
       factorRationales: {
         scopeImpact: "Shapes navigation, data queries, and authorization guards.",
@@ -52,10 +52,10 @@ export const SAMPLE_AI_ANALYSIS_FIXTURE: AiAnalysisStructuredOutput = {
       category: "functional",
       classification: "unclear",
       importanceFactors: {
-        scopeImpact: 5,
-        timeCostImpact: 4,
-        dependencyImpact: 3,
-        urgency: 5,
+        scopeImpact: 50,
+        timeCostImpact: 40,
+        dependencyImpact: 30,
+        urgency: 50,
       },
       evidence: [
         {
