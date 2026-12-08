@@ -20,10 +20,12 @@
 do $$
 declare
   v_constraint record;
-  v_dropped_legacy_scale boolean := false;
+  v_dropped_req_legacy_scale boolean := false;
+  v_dropped_task_legacy_scale boolean := false;
+  v_def text;
 begin
   for v_constraint in
-    select con.conname
+    select con.conname, con.oid
     from pg_catalog.pg_constraint con
     join pg_catalog.pg_class rel on rel.oid = con.conrelid
     join pg_catalog.pg_namespace nsp on nsp.oid = rel.relnamespace
@@ -32,16 +34,15 @@ begin
       and con.contype = 'c'
       and pg_catalog.pg_get_constraintdef(con.oid) ~* '(scope_impact|time_cost_impact|dependency_impact|urgency|weighted_importance_score)'
   loop
-    if pg_catalog.pg_get_constraintdef(
-      (select oid from pg_catalog.pg_constraint where conname = v_constraint.conname and conrelid = 'public.requirements'::regclass limit 1)
-    ) ~* '<=\s*10(\.0+)?\b' then
-      v_dropped_legacy_scale := true;
+    v_def := pg_catalog.pg_get_constraintdef(v_constraint.oid);
+    if v_def ~* '<=\s*\(?\s*10(\.0+)?\b' then
+      v_dropped_req_legacy_scale := true;
     end if;
     execute format('alter table public.requirements drop constraint %I', v_constraint.conname);
   end loop;
 
   for v_constraint in
-    select con.conname
+    select con.conname, con.oid
     from pg_catalog.pg_constraint con
     join pg_catalog.pg_class rel on rel.oid = con.conrelid
     join pg_catalog.pg_namespace nsp on nsp.oid = rel.relnamespace
@@ -50,6 +51,10 @@ begin
       and con.contype = 'c'
       and pg_catalog.pg_get_constraintdef(con.oid) ~* 'importance_score'
   loop
+    v_def := pg_catalog.pg_get_constraintdef(v_constraint.oid);
+    if v_def ~* '<=\s*\(?\s*10(\.0+)?\b' then
+      v_dropped_task_legacy_scale := true;
+    end if;
     execute format('alter table public.checklist_tasks drop constraint %I', v_constraint.conname);
   end loop;
 
@@ -63,7 +68,7 @@ begin
   alter table public.checklist_tasks
     alter column importance_score type numeric(5, 2);
 
-  if v_dropped_legacy_scale then
+  if v_dropped_req_legacy_scale then
     update public.requirements
     set scope_impact = round(scope_impact * 10, 2),
         time_cost_impact = round(time_cost_impact * 10, 2),
@@ -75,7 +80,9 @@ begin
       and dependency_impact <= 10
       and urgency <= 10
       and weighted_importance_score <= 10;
+  end if;
 
+  if v_dropped_task_legacy_scale then
     update public.checklist_tasks
     set importance_score = round(importance_score * 10, 2)
     where importance_score <= 10;
